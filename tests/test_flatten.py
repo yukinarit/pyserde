@@ -6,8 +6,10 @@ from typing import Any, Optional
 
 import pytest
 
-from serde import field, from_dict, serde, SerdeError
+from serde import field, from_dict, serde, to_dict, SerdeError
 from serde.json import from_json, to_json
+from serde.msgpack import from_msgpack, to_msgpack
+from serde.yaml import from_yaml, to_yaml
 
 from .common import all_formats
 
@@ -108,6 +110,34 @@ def test_flatten_optional_with_default(se: Any, de: Any) -> None:
     assert de(Foo, se(f)) == f
 
     assert from_dict(Foo, {"a": 10, "b": "foo"}) == Foo(a=10, b="foo", bar=None)
+
+
+@pytest.mark.parametrize(
+    "se,de",
+    [(to_dict, from_dict), (to_json, from_json), (to_msgpack, from_msgpack), (to_yaml, from_yaml)],
+)
+def test_flatten_optional_none(se: Any, de: Any) -> None:
+    @serde
+    class Bar:
+        c: float
+        d: bool
+
+    @serde
+    class Single:
+        e: Optional[int]
+
+    @serde
+    class Foo:
+        a: int
+        bar: Optional[Bar] = field(default=None, flatten=True)
+        single: Optional[Single] = field(default=None, flatten=True)
+
+    f = Foo(a=10)
+    assert de(Foo, se(f)) == f
+    assert to_dict(f) == {"a": 10}
+    assert to_dict(Foo(a=1, single=Single(None))) == {"a": 1, "e": None}
+    f = Foo(a=10, bar=Bar(c=1.0, d=False), single=Single(2))
+    assert de(Foo, se(f)) == f
 
 
 @pytest.mark.parametrize("se,de", all_formats)
