@@ -289,6 +289,8 @@ class Scope:
     se_plain: bool = False
     """ True when no class-level option of serialize changes the output of to_dict, so
     the output depends only on the fields (see serde.passthrough) """
+    rename: str | None = None
+    """Name used as the union tag instead of the class name (serde-rs container `rename`)."""
 
     def __repr__(self) -> str:
         res: list[str] = []
@@ -987,6 +989,17 @@ def literal_func_name(literal_args: Sequence[Any]) -> str:
         "_",
         f"{LITERAL_DE_PREFIX}_{'_'.join(f'{a}_{typename(type(a))}' for a in literal_args)}",
     )
+
+
+def tag_name(typ: Any) -> str:
+    """
+    Get the tag value used for `typ` when (de)serializing a tagged union. This is the
+    class level `rename` if specified, otherwise the type name.
+    """
+    scope: Scope | None = getattr(typ, SERDE_SCOPE, None)
+    if scope is not None and scope.rename is not None and scope.cls is (get_origin(typ) or typ):
+        return scope.rename
+    return typename(typ)
 
 
 @dataclass(frozen=True)
