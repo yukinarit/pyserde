@@ -392,6 +392,8 @@ def iter_types(cls: type[Any]) -> list[type[Any]]:
                 recursive(args[1])
         elif is_pep695_type_alias(cls):
             recursive(get_pep695_type_alias_value(cls))
+        elif is_new_type_container(cls):
+            recursive(cls.__supertype__)
         else:
             lst.add(cls)
 
@@ -420,6 +422,8 @@ def iter_unions(cls: TypeLike, skip_metadata_key: str | None = None) -> list[Typ
                 recursive(arg)
         elif is_pep695_type_alias(cls):
             recursive(get_pep695_type_alias_value(cls))
+        elif is_new_type_container(cls):
+            recursive(cls.__supertype__)
         if is_dataclass(cls):
             stack.append(cls)
             if isinstance(cls, type):
@@ -469,6 +473,8 @@ def iter_literals(cls: type[Any]) -> list[TypeLike]:
                 recursive(arg)
         elif is_pep695_type_alias(cls):
             recursive(get_pep695_type_alias_value(cls))
+        elif is_new_type_container(cls):
+            recursive(cls.__supertype__)
         if is_dataclass(cls):
             stack.append(cls)
             if isinstance(cls, type):
@@ -1066,6 +1072,18 @@ def is_pep695_type_alias(typ: Any) -> bool:
     return isinstance(typ, _PEP695_TYPES) or isinstance(get_origin(typ), _PEP695_TYPES)
 
 
+def is_new_type_container(typ: Any) -> bool:
+    """
+    Test if the type is a NewType of a non-primitive type e.g. ``NewType("Ids", list[int])``.
+
+    >>> is_new_type_container(typing.NewType("Ids", list[int]))
+    True
+    >>> is_new_type_container(typing.NewType("Id", int))
+    False
+    """
+    return isinstance(typ, NewType) and not is_new_type_primitive(typ)
+
+
 def get_pep695_type_alias_value(typ: Any) -> Any:
     """
     Get the aliased type of PEP695 type alias, with type arguments applied for a generic alias.
@@ -1079,6 +1097,15 @@ def get_pep695_type_alias_value(typ: Any) -> Any:
         return value
     args = dict(zip(origin.__type_params__, get_args(typ), strict=True))
     return value[tuple(args[p] for p in params)]
+
+
+def unwrap_type_alias(typ: Any) -> Any:
+    """
+    Get the aliased type of a PEP695 type alias, or the supertype of a NewType of a container.
+    """
+    if is_new_type_container(typ):
+        return typ.__supertype__
+    return get_pep695_type_alias_value(typ)
 
 
 @cache
