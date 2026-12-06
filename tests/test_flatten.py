@@ -4,11 +4,11 @@ Tests for flatten attribute.
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Generic, Optional, TypeVar, Union
+from typing import Any, Generic, Literal, Optional, TypeVar, Union
 
 import pytest
 
-from serde import field, from_dict, serde, to_dict, SerdeError
+from serde import field, from_dict, serde, to_dict, to_tuple, SerdeError
 from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack, to_msgpack
 from serde.yaml import from_yaml, to_yaml
@@ -466,7 +466,8 @@ def test_flatten_generic(se: Any, de: Any) -> None:
     assert de(Bar[int], se(bar)) == bar
 
 
-def test_flatten_generic_dict_and_type_resolution() -> None:
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_generic_dict_and_type_resolution(se: Any, de: Any) -> None:
     T = TypeVar("T")
     U = TypeVar("U")
     V = TypeVar("V")
@@ -487,14 +488,13 @@ def test_flatten_generic_dict_and_type_resolution() -> None:
         foo: Foo[T] = field(flatten=True)
 
     bar_int = Bar[int](Foo[int](10))
-    d_int = to_dict(bar_int)
-    assert d_int == {"v": 10}
-    assert from_dict(Bar[int], d_int) == bar_int
+    assert to_dict(bar_int) == {"v": 10}
+    assert de(Bar[int], se(bar_int)) == bar_int
 
     bar_item = Bar[Item](Foo[Item](Item(x=42)))
-    d_item = to_dict(bar_item)
-    assert d_item == {"v": {"x": 42}}
-    assert from_dict(Bar[Item], d_item) == bar_item
+    assert to_dict(bar_item) == {"v": {"x": 42}}
+    if se is not to_tuple:
+        assert de(Bar[Item], se(bar_item)) == bar_item
 
     @serde
     @dataclass
@@ -508,10 +508,24 @@ def test_flatten_generic_dict_and_type_resolution() -> None:
         tag: U
         inner: Inner[V, U] = field(flatten=True)
 
-    outer = Outer[str, Item](tag="ok", inner=Inner[Item, str](first=Item(x=7), second="s"))
-    d_outer = to_dict(outer)
-    assert d_outer == {"tag": "ok", "first": {"x": 7}, "second": "s"}
-    assert from_dict(Outer[str, Item], d_outer) == outer
+    outer_pri = Outer[str, int](tag="ok", inner=Inner[int, str](first=7, second="s"))
+    assert to_dict(outer_pri) == {"tag": "ok", "first": 7, "second": "s"}
+    assert de(Outer[str, int], se(outer_pri)) == outer_pri
+
+    outer_item = Outer[str, Item](tag="ok", inner=Inner[Item, str](first=Item(x=7), second="s"))
+    assert to_dict(outer_item) == {"tag": "ok", "first": {"x": 7}, "second": "s"}
+    if se is not to_tuple:
+        assert de(Outer[str, Item], se(outer_item)) == outer_item
+
+    @serde
+    @dataclass
+    class NonGeneric:
+        a: int
+        foo: Foo[str] = field(flatten=True)
+
+    non_generic = NonGeneric(a=1, foo=Foo[str]("hi"))
+    assert to_dict(non_generic) == {"a": 1, "v": "hi"}
+    assert de(NonGeneric, se(non_generic)) == non_generic
 
 
 def test_flatten_generic_nested_and_inner_types() -> None:
@@ -558,8 +572,10 @@ def test_flatten_generic_nested_and_inner_types() -> None:
     )
 
 
-def test_flatten_generic_optional_and_default() -> None:
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_generic_optional_and_default(se: Any, de: Any) -> None:
     T = TypeVar("T")
+    U = TypeVar("U")
 
     @serde
     @dataclass
@@ -573,14 +589,53 @@ def test_flatten_generic_optional_and_default() -> None:
 
     @serde
     @dataclass
+    class Pair(Generic[T, U]):
+        first: T
+        second: U
+
+    @serde
+    @dataclass
     class OptBar(Generic[T]):
         a: int
         foo: Optional[Foo[T]] = field(default=None, flatten=True)
 
-    present = OptBar[Item](a=1, foo=Foo[Item](Item(x=9)))
-    assert to_dict(present) == {"a": 1, "v": {"x": 9}}
-    assert from_dict(OptBar[Item], {"a": 1, "v": {"x": 9}}) == present
-    assert from_dict(OptBar[Item], {"a": 1}) == OptBar[Item](a=1, foo=None)
+    present_int = OptBar[int](a=1, foo=Foo[int](9))
+    assert to_dict(present_int) == {"a": 1, "v": 9}
+    assert de(OptBar[int], se(present_int)) == present_int
+
+    absent_int = OptBar[int](a=1, foo=None)
+    assert to_dict(absent_int) == {"a": 1}
+    assert from_dict(OptBar[int], {"a": 1}) == absent_int
+    if se is not to_tuple:
+        assert de(OptBar[int], se(absent_int)) == absent_int
+
+    present_item = OptBar[Item](a=1, foo=Foo[Item](Item(x=9)))
+    assert to_dict(present_item) == {"a": 1, "v": {"x": 9}}
+    if se is not to_tuple:
+        assert de(OptBar[Item], se(present_item)) == present_item
+
+    absent_item = OptBar[Item](a=1, foo=None)
+    assert to_dict(absent_item) == {"a": 1}
+    assert from_dict(OptBar[Item], {"a": 1}) == absent_item
+    if se is not to_tuple:
+        assert de(OptBar[Item], se(absent_item)) == absent_item
+
+    assert to_dict(OptBar[Optional[int]](a=1, foo=Foo[Optional[int]](None))) == {"a": 1, "v": None}
+
+    @serde
+    @dataclass
+    class MultiOptBar(Generic[T]):
+        a: int
+        foo: Optional[Foo[T]] = field(default=None, flatten=True)
+        pair: Optional[Pair[T, str]] = field(default=None, flatten=True)
+
+    multi_absent = MultiOptBar[int](a=1)
+    assert to_dict(multi_absent) == {"a": 1}
+    if se is not to_tuple:
+        assert de(MultiOptBar[int], se(multi_absent)) == multi_absent
+
+    multi_present = MultiOptBar[int](a=1, foo=Foo[int](2), pair=Pair[int, str](3, "ok"))
+    assert de(MultiOptBar[int], se(multi_present)) == multi_present
 
     @serde
     @dataclass
@@ -594,7 +649,65 @@ def test_flatten_generic_optional_and_default() -> None:
         foo: DefaultFoo[T] = field(flatten=True, default_factory=DefaultFoo)
 
     assert from_dict(DefaultBar[int], {"a": 1}) == DefaultBar[int](a=1, foo=DefaultFoo(v=None))
-    assert from_dict(DefaultBar[int], {"a": 1, "v": 2}) == DefaultBar[int](a=1, foo=DefaultFoo(v=2))
+    default_present = DefaultBar[int](a=1, foo=DefaultFoo(v=2))
+    assert de(DefaultBar[int], se(default_present)) == default_present
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_generic_rename_all(se: Any, de: Any) -> None:
+    T = TypeVar("T")
+
+    @serde(rename_all="camelcase")
+    @dataclass
+    class Inner(Generic[T]):
+        my_v: T
+
+    @serde(rename_all="camelcase")
+    @dataclass
+    class Outer(Generic[T]):
+        a_b: int
+        inner: Inner[T] = field(flatten=True)
+
+    outer = Outer[int](a_b=1, inner=Inner[int](my_v=2))
+    assert to_dict(outer) == {"aB": 1, "myV": 2}
+    assert de(Outer[int], se(outer)) == outer
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_generic_undecorated_literal(se: Any, de: Any) -> None:
+    T = TypeVar("T")
+
+    @dataclass
+    class LitNested(Generic[T]):
+        v: T
+        kind: Literal["a", "b"]
+
+    @serde
+    @dataclass
+    class NestedWrapper:
+        lit: LitNested[int]
+
+    nested = NestedWrapper(lit=LitNested(v=1, kind="a"))
+    assert to_dict(nested) == {"lit": {"v": 1, "kind": "a"}}
+    assert de(NestedWrapper, se(nested)) == nested
+    with pytest.raises(SerdeError):
+        from_dict(NestedWrapper, {"lit": {"v": 1, "kind": "c"}})
+
+    @dataclass
+    class LitFlat(Generic[T]):
+        v: T
+        kind: Literal["a", "b"]
+
+    @serde
+    @dataclass
+    class FlattenedWrapper(Generic[T]):
+        lit: LitFlat[T] = field(flatten=True)
+
+    flat = FlattenedWrapper[int](lit=LitFlat(v=1, kind="b"))
+    assert to_dict(flat) == {"v": 1, "kind": "b"}
+    assert de(FlattenedWrapper[int], se(flat)) == flat
+    with pytest.raises(SerdeError):
+        from_dict(FlattenedWrapper[int], {"v": 1, "kind": "c"})
 
 
 def test_flatten_generic_deny_unknown_fields_and_extra() -> None:

@@ -4,8 +4,17 @@ from datetime import datetime
 from typing import Any, Generic, NewType, Optional, TypeVar, Union, Literal
 from collections.abc import Sequence, MutableSequence
 
-from serde import serde, field, is_serializable, is_deserializable, SerdeError
+from serde import (
+    serde,
+    field,
+    from_dict,
+    is_serializable,
+    is_deserializable,
+    SerdeError,
+    to_dict,
+)
 from serde.compat import (
+    get_dataclass_type,
     get_generic_arg,
     is_dict,
     is_generic,
@@ -16,6 +25,7 @@ from serde.compat import (
     is_set,
     is_tuple,
     is_union,
+    iter_literals,
     iter_types,
     iter_unions,
     type_args,
@@ -299,3 +309,86 @@ def test_get_generic_arg() -> None:
 
     with pytest.raises(SerdeError):
         get_generic_arg(GenericFoo[int, str], ["T"], ["U"], 0)
+
+
+def test_get_dataclass_type() -> None:
+    @dataclass
+    class Plain:
+        a: int
+
+    class NonDc(Generic[T]):
+        pass
+
+    assert get_dataclass_type(Plain) is Plain
+    assert get_dataclass_type(Pri) is Pri
+    assert get_dataclass_type(GenericFoo) is GenericFoo
+    assert get_dataclass_type(GenericFoo[int]) is GenericFoo
+    assert get_dataclass_type(GenericFoo[list[int]]) is GenericFoo
+    assert get_dataclass_type(NonDc) is None
+    assert get_dataclass_type(NonDc[int]) is None
+    assert get_dataclass_type(list[int]) is None
+    assert get_dataclass_type(dict[str, int]) is None
+    assert get_dataclass_type(Optional[GenericFoo[int]]) is None
+    assert get_dataclass_type(int) is None
+    assert get_dataclass_type(None) is None
+    assert is_opt_dataclass(Optional[GenericFoo[int]])
+    assert not is_opt_dataclass(Optional[NonDc[int]])
+
+
+@dataclass
+class RecursiveTree(Generic[T]):
+    val: T
+    tag: Union[int, str]
+    kind: Literal["node", "leaf"]
+    kids: list["RecursiveTree[T]"] = field(default_factory=list)
+
+
+serde(RecursiveTree)
+
+
+@dataclass
+class RecursiveOpt(Generic[T]):
+    val: T
+    nxt: Optional["RecursiveOpt[T]"] = None
+
+
+serde(RecursiveOpt)
+
+
+def test_iter_recursive_generic_dataclass() -> None:
+    assert {RecursiveTree, list, Union, int, str} <= set(iter_types(RecursiveTree))
+    assert RecursiveTree in iter_types(RecursiveTree[int])
+    assert Union[int, str] in iter_unions(RecursiveTree)
+    assert Union[int, str] in iter_unions(RecursiveTree[int])
+    assert iter_literals(RecursiveTree) == [Literal["node", "leaf"]]
+    assert iter_literals(RecursiveTree[int]) == [Literal["node", "leaf"]]
+
+    assert {RecursiveOpt, Optional} <= set(iter_types(RecursiveOpt))
+    assert RecursiveOpt in iter_types(RecursiveOpt[int])
+    assert Optional[RecursiveOpt[T]] in iter_unions(RecursiveOpt)
+    assert iter_literals(RecursiveOpt) == []
+
+    tree = RecursiveTree[int](
+        val=1,
+        tag="root",
+        kind="node",
+        kids=[RecursiveTree[int](val=2, tag=3, kind="leaf")],
+    )
+    assert from_dict(RecursiveTree[int], to_dict(tree)) == tree
+
+    opt = RecursiveOpt[int](val=1, nxt=RecursiveOpt[int](val=2, nxt=None))
+    assert from_dict(RecursiveOpt[int], to_dict(opt)) == opt
+
+
+def test_iter_literals_generic_dataclass() -> None:
+    @dataclass
+    class Lit(Generic[T]):
+        v: T
+        kind: Literal["a", "b"]
+
+    @dataclass
+    class Wrapper:
+        lit: Lit[int]
+
+    assert iter_literals(Wrapper) == [Literal["a", "b"]]
+    assert iter_literals(Lit[int]) == [Literal["a", "b"]]

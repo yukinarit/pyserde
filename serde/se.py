@@ -307,6 +307,8 @@ def serialize(
             if is_primitive(typ) and not is_enum(typ):
                 continue
             if is_generic(typ):
+                # Store the origin class (not the generic alias) so generated code referencing
+                # typename(typ) resolves to the class itself rather than a subscripted alias.
                 g[typename(typ)] = get_origin(typ)
             else:
                 g[typename(typ)] = typ
@@ -869,7 +871,7 @@ def _is_flatten_opt(arg: SeField[Any]) -> bool:
         and bool(arg.flatten)
         and is_opt(arg.type)
         and not is_bare_opt(arg.type)
-        and is_dataclass(arg[0].type)
+        and get_dataclass_type(arg[0].type) is not None
     )
 
 
