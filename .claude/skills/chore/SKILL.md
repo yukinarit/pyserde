@@ -1,6 +1,6 @@
 ---
 name: chore
-description: Do routine maintenance for pyserde. Rebase the maintainer's and Dependabot's PRs that have conflicts, try to resolve open security alerts, and review new PRs with the review skill. Use when the user asks to run chores or maintenance for pyserde, or from a /loop.
+description: Do routine maintenance for pyserde. Rebase the maintainer's and Dependabot's PRs that have conflicts, try to resolve open security alerts, review new PRs with the review skill, and open a PR that adds missing tests. Use when the user asks to run chores or maintenance for pyserde, or from a /loop.
 ---
 
 # pyserde chores
@@ -11,7 +11,8 @@ Do these steps in order:
 2. Fix conflicts in the maintainer's and Dependabot's PRs.
 3. Resolve security alerts.
 4. Review new PRs.
-5. Write a summary.
+5. Add missing tests.
+6. Write a summary.
 
 Do step 2 before step 4, so the reviews see the rebased PRs.
 
@@ -63,7 +64,7 @@ Keep the progress of a run in `chore-state.json` in the repo's git folder: `$(gi
 }
 ```
 
-- `done` lists the finished items. Use `conflicts` and `security` for steps 2 and 3, and `rebase:<n>`, `security:<package>` and `review:<n>` for single PRs and alerts.
+- `done` lists the finished items. Use `conflicts`, `security` and `tests` for steps 2, 3 and 5, and `rebase:<n>`, `security:<package>` and `review:<n>` for single PRs and alerts.
 - `current` is the item you are working on. Write it before you start the item.
 - `notes` keeps what you need for the summary, so the summary can cover the whole run.
 
@@ -89,6 +90,7 @@ The stopped item may have done part of its work. Before each write, check if it 
 | `@dependabot rebase` or `recreate` | Read the comments. Don't ask again within 24 hours. |
 | Security fix PR | Look for the branch `security/<package>-<version>` and its PR. If the branch exists but has no PR, open the PR. |
 | Review comment | The review skill updates its last review comment instead of posting a second one. |
+| Missing tests PR | Look for the branch `chore/tests-<topic>` and its PR. If the branch exists but has no PR, open the PR. |
 | Label | Adding a label twice does nothing. |
 | Dependabot approve and merge | Check `gh pr view <n> --json state,reviewDecision` first. Don't approve or merge twice. |
 
@@ -100,7 +102,7 @@ If a command fails with a network error in the middle of a run:
 2. Leave `current` as it is, so the next run does it again.
 3. Stop the run. Write "Paused: offline at <item>. The next run will go on." Don't write the full summary.
 
-The next `/loop` run reads the state file and goes on. Mark the run `finished: true` only after you write the summary in step 5.
+The next `/loop` run reads the state file and goes on. Mark the run `finished: true` only after you write the summary in step 6.
 
 ## 2. Fix conflicts
 
@@ -214,7 +216,83 @@ Skip a PR if:
 
 Review each remaining PR, one at a time, with the review skill: call the Skill tool with skill `review` and the PR URL as args. Follow that skill to the end, including the comment, the label, and the Dependabot merge.
 
-## 5. Write a summary
+## 5. Add missing tests
+
+Find code in `serde/` that no test covers, write tests for it, and open a PR. Make **one** small PR per run at most.
+
+### When to skip
+
+List the PRs this step made before:
+
+```
+gh pr list --repo yukinarit/pyserde --state all --limit 200 --json number,title,headRefName,state,createdAt \
+  --jq '.[] | select(.headRefName | startswith("chore/tests-"))'
+```
+
+Skip this step, and say why in the summary, if:
+
+- one of them is still open. Wait until the maintainer merges or closes it, so the PRs don't pile up.
+- one of them was made in the last 24 hours, open or not.
+
+### Find the gaps
+
+Use two sources, in this order:
+
+1. **Missing tests from earlier reviews.** Read the "Missing tests" section of the `## Automated review` comments on PRs merged into `main` in the last 30 days:
+
+   ```
+   gh pr list --repo yukinarit/pyserde --state merged --search "merged:>=<date 30 days ago>" --json number,title
+   ```
+
+   Check that each gap is still open on `main`: search `tests/` for it. A later PR may have added the test.
+2. **Coverage.** In a worktree on `origin/main`, run:
+
+   ```
+   uv run --with pytest-cov pytest tests -q -nauto -p no:cacheprovider --cov=serde --cov-report=json:<scratchpad>/cov.json
+   ```
+
+   `--with` adds `pytest-cov` only for this run. It doesn't add it to `pyproject.toml`, but it can change `uv.lock`, so restore it with `git checkout -- uv.lock`. Then read `files.<file>.missing_lines` in the JSON, and read the code at those lines.
+
+   Some lines run only with an extra or a tool that the default run doesn't have. These are not gaps:
+   - `serde/sqlalchemy.py`, and code for orjson in `serde/json.py`: run with `uv sync --extra sqlalchemy` or `--extra orjson` to check them, then `uv sync`.
+   - `serde/numpy.py`: needs `numpy`. Tests in `tests/test_numpy.py` skip without it.
+   - `serde/inspect.py`: a command-line tool for debugging.
+   - `if TYPE_CHECKING:` blocks, `sys.version_info` branches for other Python versions, and `raise NotImplementedError`.
+
+Pick **one** topic: one function, one option, or one type. Pick the gap where a bug would hurt users most. A gap from a review is better than a line from coverage, because a person already thought it matters. Examples of good topics: "errors from `deserialize_numbers`", "`Optional` NewType at the top level", "`skip_if` with `rename_all`".
+
+Before you start, check the list above for a closed PR with the same topic. If the maintainer closed one without a merge, don't make it again. Pick another topic.
+
+### Write the tests
+
+1. Make a worktree on a new branch from `origin/main`: `chore/tests-<topic>`, with a short topic like `opt-newtype`.
+2. Write the tests. Follow the "Testing Rules" in `CLAUDE.md`, and put them in the file from the table in step 4 of the review skill. In short:
+   - Round trips over the format lists in `tests/common.py` (`all_formats` and others), not only JSON.
+   - Also the related cases: `Optional`, `flatten`, `rename_all`, nested and generic classes, if they apply.
+   - An error case needs `pytest.raises(SerdeError, ...)`.
+   - Tests for a Python version or an extra need `pytest.mark.skipif` or `pytest.importorskip`.
+   - Change only `tests/`. Don't change `serde/`.
+3. Check that the tests really test the gap. Run coverage again: the missing lines must be covered now. For a gap from a review, break the code on purpose for a moment (for example, remove the check), and check that the new test fails. Then undo it.
+4. Run `make fmt`, `make check` and `make test`. If you changed tests for an extra, also run `make test` with that extra.
+
+### If a new test fails on `main`
+
+Then you found a bug, not a missing test.
+
+- Don't change the test so it passes. Don't use `xfail` or `skip` to hide it. A test must not lock in a bug (`CLAUDE.md`).
+- If the bug lets bad input do harm (for example, it skips a check, runs slow on some input, or uses too much memory), it can be a security problem. Don't put it in a public PR, issue or commit. Report it to the user under **Needs you**.
+- If not, don't open the tests PR for this topic. Report the bug to the user with a short example and its real output, under **Needs you**. The user decides if it becomes an issue.
+
+### Open the PR
+
+1. Commit with a message like `Add tests for <topic>`.
+2. Push the branch and open a PR with the label `test`. In the description, say:
+   - which gap the tests cover, and where it came from: a link to the review comment, or "coverage of `serde/de.py` lines 123 to 130".
+   - what the tests check, in a short list.
+   - that they pass on `main`, and how you checked that they would catch a bug (step 3 above).
+3. Don't review your own PR in this run. Don't merge it. The next run's step 4 reviews it.
+
+## 6. Write a summary
 
 End with a short summary in your reply, in this order:
 
@@ -222,6 +300,7 @@ End with a short summary in your reply, in this order:
 2. **Conflicts:** each PR and what you did (rebased and pushed, asked Dependabot, skipped and why).
 3. **Security:** each alert and what you did, or "no open alerts". Say which kinds of scanning are not turned on.
 4. **Reviews:** each PR you reviewed, the label, and the comment URL. Also each merge.
+5. **Tests:** the PR you opened and its topic, or why you skipped this step.
 
 If nothing changed since the last run, say so in one line.
 
@@ -237,3 +316,4 @@ Then set `finished` to `true` in the state file.
 - Never use plain `git push --force`.
 - Never dismiss or close a security alert.
 - Don't commit `uv.lock` changes that the task doesn't need.
+- Don't change `serde/` in a tests PR. Open at most one tests PR per run.
