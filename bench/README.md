@@ -30,4 +30,4 @@ between the base branch and the PR, and runs all other libraries for the PR. It 
 the result as a PR comment, and updates the same comment on each new commit.
 For PRs from forks and Dependabot, `.github/workflows/bench-comment.yml` posts it,
 because their run has only read access.
-CI runners are noisy, so look at the change of `raw` too: it does not use pyserde.
+CI runners are noisy, so small changes can be noise.

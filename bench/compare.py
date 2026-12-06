@@ -14,10 +14,8 @@ import click
 
 MARKER = "<!-- pyserde-benchmark -->"
 
-# Runners compared between base and head. "raw" does not use pyserde, so its
-# change shows how noisy the machine was.
-PYSERDE_RUNNERS = ("pyserde", "pyserde-nt")
-NOISE_RUNNER = "raw"
+# The runner compared between base and head.
+RUNNER = "pyserde"
 
 # A change bigger than this is marked.
 THRESHOLD = 0.10
@@ -57,11 +55,11 @@ def fmt_ops(v: float | None) -> str:
     return "–" if v is None else f"{v:,.0f}"
 
 
-def fmt_change(c: float, marked: bool) -> str:
+def fmt_change(c: float) -> str:
     mark = ""
-    if marked and c < -THRESHOLD:
+    if c < -THRESHOLD:
         mark = " ⚠️"
-    elif marked and c > THRESHOLD:
+    elif c > THRESHOLD:
         mark = " 🚀"
     return f"{c:+.1%}{mark}"
 
@@ -78,20 +76,17 @@ def render_diff(base: Results, head: Results, base_label: str) -> tuple[list[str
     for name, head_result in head.items():
         if name not in base:
             continue
-        for runner in (*PYSERDE_RUNNERS, NOISE_RUNNER):
-            b, h = ops(base[name], runner), ops(head_result, runner)
-            if b is None or h is None:
-                continue
-            c = h / b - 1
-            is_pyserde = runner != NOISE_RUNNER
-            cells = [f"`{name}`", runner, fmt_ops(b), fmt_ops(h), fmt_change(c, is_pyserde)]
-            rows.append(f"| {' | '.join(cells)} |")
-            if is_pyserde and abs(c) > THRESHOLD:
-                notes.append(f"`{name}` ({runner}) {c:+.0%}")
+        b, h = ops(base[name], RUNNER), ops(head_result, RUNNER)
+        if b is None or h is None:
+            continue
+        c = h / b - 1
+        rows.append(f"| `{name}` | {fmt_ops(b)} | {fmt_ops(h)} | {fmt_change(c)} |")
+        if abs(c) > THRESHOLD:
+            notes.append(f"`{name}` {c:+.0%}")
 
     table = [
-        f"| Case | Runner | {base_label} (ops/s) | This PR (ops/s) | Change |",
-        "| --- | --- | ---: | ---: | ---: |",
+        f"| Case | {base_label} (ops/s) | This PR (ops/s) | Change |",
+        "| --- | ---: | ---: | ---: |",
         *rows,
     ]
     return table, notes
@@ -144,7 +139,7 @@ def render(base: Results, head: Results, base_label: str) -> str:
         "",
         "Operations per second, from the best of 5 runs (higher is better). "
         f"⚠️ = more than {THRESHOLD:.0%} slower, 🚀 = more than {THRESHOLD:.0%} faster. "
-        f"`{NOISE_RUNNER}` does not use pyserde, so its change shows the noise of the CI runner.",
+        "CI runners are noisy, so small changes can be noise.",
         "",
         *diff,
         "",
