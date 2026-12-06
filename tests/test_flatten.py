@@ -200,6 +200,42 @@ def test_flatten_default_alias() -> None:
     assert from_json(Foo, '{"aa": 20.0, "bb": false}') == Foo(Bar(20.0, False))
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_rename_alias_default(se: Any, de: Any) -> None:
+    @serde
+    class Inner:
+        x: int = field(rename="xx", alias=["y"], default=0)  # type: ignore
+
+    @serde
+    class Outer:
+        inner: Inner = field(flatten=True, default_factory=Inner)
+
+    f = Outer(Inner(3))
+    assert de(Outer, se(f)) == f
+    assert to_dict(f) == {"xx": 3}
+    assert from_dict(Outer, {"y": 4}) == Outer(Inner(4))
+    assert from_dict(Outer, {"xx": 5, "y": 4}) == Outer(Inner(5))
+    assert from_dict(Outer, {}) == Outer(Inner(0))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_rename_alias(se: Any, de: Any) -> None:
+    @serde
+    class Inner:
+        x: int = field(rename="xx", alias=["y"])  # type: ignore
+
+    @serde
+    class Outer:
+        a: str
+        inner: Inner = field(flatten=True)
+
+    f = Outer("a", Inner(3))
+    assert de(Outer, se(f)) == f
+    assert from_dict(Outer, {"a": "a", "y": 4}) == Outer("a", Inner(4))
+    with pytest.raises(SerdeError):
+        from_dict(Outer, {"a": "a"})
+
+
 def test_flatten_dict_simple() -> None:
     """Test basic flattened dict captures extra fields."""
 

@@ -787,6 +787,31 @@ def test_optional_and_alias() -> None:
     assert Foo(None) == serde.json.from_json(Foo, '{"c":1}')
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_rename_and_alias_all_formats(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        a: int = serde.field(rename="z", alias=["b"])  # type: ignore[literal-required]
+        o: Optional[int] = serde.field(rename="y", alias=["c"])  # type: ignore[literal-required]
+
+    f = Foo(a=1, o=2)
+    assert f == de(Foo, se(f))
+
+
+def test_optional_rename_and_alias() -> None:
+    @serde.serde
+    class Foo:
+        a: Optional[int] = serde.field(rename="z", alias=["b"])  # type: ignore[literal-required]
+
+    assert {"z": 1} == serde.to_dict(Foo(1))
+    assert Foo(1) == serde.from_dict(Foo, serde.to_dict(Foo(1)))
+    assert Foo(1) == serde.from_dict(Foo, {"b": 1})
+    assert Foo(1) == serde.from_dict(Foo, {"z": 1, "b": 10})
+    assert Foo(None) == serde.from_dict(Foo, {})
+    assert Foo(None) == serde.json.from_json(Foo, '{"z":null}')
+    assert Foo(1) == serde.json.from_json(Foo, '{"b":1}')
+
+
 def test_default_and_rename() -> None:
     @serde.serde
     class Foo:
