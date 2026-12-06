@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review a pyserde change (the current branch, or a PR number or URL). Check CI, find missing tests, find bugs, and post the review as a PR comment. Approve and merge Dependabot PRs when all checks pass. Use when the user asks to review a branch or PR in pyserde, check CI, or check tests for a change.
+description: Review a pyserde change (the current branch, or a PR number or URL). Find out what the PR does and add a label, check CI, find missing tests, find bugs, and post the review as a PR comment. Approve and merge Dependabot PRs when all checks pass. Use when the user asks to review a branch or PR in pyserde, check CI, or check tests for a change.
 ---
 
 # pyserde review
@@ -8,12 +8,13 @@ description: Review a pyserde change (the current branch, or a PR number or URL)
 Do these steps in order:
 
 1. Find what to review.
-2. Check CI.
-3. Find missing tests.
-4. Look for bugs.
-5. Write one report.
-6. Post the report on the PR.
-7. For a Dependabot PR: approve and merge it if all checks pass.
+2. Find out what the PR does, and add a label.
+3. Check CI.
+4. Find missing tests.
+5. Look for bugs.
+6. Write one report.
+7. Post the report on the PR.
+8. For a Dependabot PR: approve and merge it if all checks pass.
 
 Write the report in simple English. Use short sentences and common words. Many readers are not native English speakers.
 
@@ -28,7 +29,41 @@ Write the report in simple English. Use short sentences and common words. Many r
 
 To run code from a PR, check it out in a git worktree in the scratchpad: `git fetch origin pull/<n>/head:pr-<n>` and then `git worktree add <dir> pr-<n>`. This keeps the user's branch as it is. Remove the worktree and the branch when you are done. `uv run` can change `uv.lock`. If it does, restore the file with `git checkout -- uv.lock`.
 
-## 2. Check CI
+## 2. Find out what the PR does, and add a label
+
+Read the PR title, the description, the linked issues, and the diff. Decide what the PR really does. The title can be wrong or too short, so trust the diff.
+
+Write one or two sentences about it in simple English. Put them at the top of the report, in a "What this PR does" section. For a bug fix, the "What this PR fixes" section in step 6 replaces it.
+
+Then pick the most fitting label. The labels decide the section in the release notes (`.github/release.yml`):
+
+| Label | Use it when the PR |
+|---|---|
+| `bug` | fixes wrong behavior in `serde/` |
+| `enhancement` | adds a feature or a new option, or supports a new type or Python version |
+| `breaking-change` | changes behavior or API in a way that can break user code. Add it together with `bug` or `enhancement`. |
+| `performance` | makes (de)serialization faster or use less memory, with no change in behavior |
+| `refactoring` | changes code in `serde/` with no change in behavior |
+| `test` | changes only `tests/` |
+| `documentation` | changes only `docs/`, `README.md`, docstrings, or `CLAUDE.md` / `AGENTS.md` |
+| `example` | changes only `examples/` |
+| `ci` | changes `.github/workflows/`, or tools for agents like `.claude/` |
+| `build` | changes dependencies, `pyproject.toml`, `uv.lock`, `Makefile`, or the build and release setup |
+| `style` | changes only formatting |
+
+Rules:
+
+- Pick one main label: the one for the most important change. A bug fix with tests is `bug`, not `test`.
+- Add `breaking-change` too if users must change their code. Explain why in the report.
+- If the PR already has a label from the list above, keep it. If you think it is wrong, say so in the report, but don't change it.
+- Don't add `ignore-for-release`, `duplicate`, `invalid`, or `wontfix`. Those are for the maintainer.
+- For a Dependabot PR, add `build` if it has none of the labels above.
+
+Add the label with `gh pr edit <n> --add-label <label>`. Only users with triage or write access to the repo can add labels (see "GitHub account" in step 7). If you can't, write the label you would pick in the report. In the report, say which label you picked and why, in one line.
+
+If there is no PR, put the label you would pick in the report, and don't run `gh pr edit`.
+
+## 3. Check CI
 
 CI is in `.github/workflows/check.yml`. It runs on pull requests. The jobs are:
 
@@ -58,7 +93,7 @@ Steps:
 
 If `gh` is not logged in, tell the user to run `! gh auth login`. Then go on with the local checks.
 
-## 3. Find missing tests
+## 4. Find missing tests
 
 For each change in behavior in `serde/`, check that a test covers it. Read the changed functions. Then search `tests/` for the new names, options, and types.
 
@@ -93,7 +128,7 @@ For each gap, give the source line (`serde/de.py:LINE`) and a short test sketch.
 
 It helps to compare `main` and the PR. Write a small script, run it with the `serde/` code from each one, and show the results in a table.
 
-## 4. Look for bugs
+## 5. Look for bugs
 
 Read the diff for bugs. Focus on the parts that are special to pyserde:
 
@@ -107,7 +142,7 @@ Also check the project rules in `CLAUDE.md` and `AGENTS.md`. `examples/runner.py
 
 Before you report a bug, try to reproduce it with a small script. If you can't reproduce it, say so. Don't write "probably".
 
-## 5. Write one report
+## 6. Write one report
 
 Put the most important things first.
 
@@ -123,8 +158,13 @@ Don't only repeat the PR description. Reproduce the bug on `main` and confirm th
 The example code must be short and complete, so a reader can copy it and run it. Run it yourself on `main` and on the PR, and paste the real output. Don't guess the output.
 
 ````
+## What this PR does
+(Not for bug fixes.) <one or two sentences>
+
+Label: `<label>`. <one line: why>
+
 ## What this PR fixes
-(Only for bug fixes.)
+(Only for bug fixes. Put the label line at the end of this section.)
 
 **The bug:** <one or two sentences: what users saw>
 
@@ -161,7 +201,7 @@ Small things, and follow-ups for docs and examples.
 
 (The example code in this template is from PR #831. Write a new example for each PR.)
 
-## 6. Post the report on the PR
+## 7. Post the report on the PR
 
 If you are reviewing a PR (the user gave a PR number or URL, or the current branch has an open PR), post the report as a PR comment:
 
@@ -172,27 +212,37 @@ If you are reviewing a PR (the user gave a PR number or URL, or the current bran
    - If not, post a new comment.
 3. In your reply, give the comment URL and a short summary.
 
-**GitHub account.** Run all write actions on pyserde (comment, approve, merge) as `yukinarit`. The default `gh` account on this machine may be an Enterprise Managed User account. GitHub doesn't let those accounts write to public repos. Check the active account with `gh auth status`. If `yukinarit` is not active, switch to it for the write command only. Then switch back to the account that was active before. Do it all in one command:
+**GitHub account.** Anyone can comment on a PR. Adding labels, approving, and merging need access to the repo. Before you do these, check the access of the active `gh` account:
 
 ```
-gh auth switch --user yukinarit && gh pr comment <n> --body-file <file>; gh auth switch --user <previous-account>
+gh api repos/yukinarit/pyserde --jq .permissions
 ```
 
-Read-only commands (`gh pr view`, `gh pr diff`, `gh pr checks`, `gh run view`) work with either account.
+- `triage`, `push`, `maintain`, or `admin` is `true`: the account can add labels.
+- `push`, `maintain`, or `admin` is `true`: the account can approve and merge.
+- If the active account doesn't have the access, check the other accounts in `gh auth status`. Some accounts can't write to public repos, like Enterprise Managed User accounts. If another account that the user is logged in to has the access, switch to it for the write command only. Then switch back to the account that was active before. Do it all in one command:
 
-## 7. Dependabot PRs: approve and merge when all checks pass
+  ```
+  gh auth switch --user <account> && gh pr edit <n> --add-label <label>; gh auth switch --user <previous-account>
+  ```
 
-Check the PR author with `gh pr view <n> --json author`. If the login is `app/dependabot`, do these steps after the review:
+- If no account has the access, skip the step and say so in your reply.
+
+Read-only commands (`gh pr view`, `gh pr diff`, `gh pr checks`, `gh run view`) work with any account.
+
+## 8. Dependabot PRs: approve and merge when all checks pass
+
+Check the PR author with `gh pr view <n> --json author`. If the login is `app/dependabot`, and an account can approve and merge (see "GitHub account" in step 7), do these steps after the review. If not, do a normal review only.
 
 1. Check that the diff changes only dependency files: `pyproject.toml`, `uv.lock`, the lock or project files in `bench/`, or action versions in `.github/workflows/*.yml`. If it changes anything else, stop and report it. Don't merge.
 2. Run `gh pr checks <n>`. Go on only if **every** check passed.
    - If a check is pending, report that and stop. Don't wait, and don't merge.
-   - If a check failed, report it as in step 2 above. Don't merge.
+   - If a check failed, report it as in step 3 above. Don't merge.
    - If no checks ran (for example, a workflow is waiting for approval), treat it as not passed.
 3. Check that the PR can be merged: `gh pr view <n> --json mergeable,mergeStateStatus`. `mergeable` must be `MERGEABLE`. `mergeStateStatus` must not be `BLOCKED`, `BEHIND`, or `DIRTY`. If it is `BEHIND`, post the comment `@dependabot rebase` and stop.
 4. Approve: `gh pr review <n> --approve --body "All checks passed."`
 5. Squash and merge, like the rest of the repo history: `gh pr merge <n> --squash --delete-branch`
-   Run steps 4 and 5 as `yukinarit` (see "GitHub account" above).
+   Run steps 4 and 5 with an account that can approve and merge (see "GitHub account" in step 7).
 6. Report the result and the merged commit.
 
 For a Dependabot PR, these steps replace the usual review comment. Post a comment only if you found problems.
@@ -200,6 +250,6 @@ For a Dependabot PR, these steps replace the usual review comment. Post a commen
 ## Rules
 
 - If there is no PR, show the report only in your reply.
-- Approve PRs only in step 7. Never use "request changes".
+- Approve PRs only in step 8. Never use "request changes".
 - Don't change files unless the user asks.
 - If the user asks you to add the missing tests: write them, run `make fmt`, `make check`, and `make test`, and report the results.
