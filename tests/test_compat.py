@@ -15,7 +15,9 @@ from serde.compat import (
     is_primitive,
     is_set,
     is_tuple,
+    is_new_type_container,
     is_union,
+    iter_literals,
     iter_types,
     iter_unions,
     type_args,
@@ -141,6 +143,26 @@ def test_iter_unions() -> None:
     assert {Union[int, str], Union[float, int], Union[bool, str], Union[float, int]} == set(
         iter_unions(A)
     )
+
+
+def test_iter_new_type_container() -> None:
+    @dataclass
+    class Item:
+        a: int
+
+    Items: Any = NewType("Items", list[Item])
+    Choice: Any = NewType("Choice", dict[str, Union[int, str]])
+    Kind: Any = NewType("Kind", list[Literal["a", "b"]])
+    NItem: Any = NewType("NItem", Item)
+
+    assert is_new_type_container(Items)
+    assert is_new_type_container(NItem)
+    assert not is_new_type_container(NewType("UserId", int))
+
+    assert {list, Item, int} == set(iter_types(Items))
+    assert {Item, int} == set(iter_types(NItem))
+    assert [Union[int, str]] == list(iter_unions(Choice))
+    assert [Literal["a", "b"]] == list(iter_literals(Kind))
 
 
 def test_type_args() -> None:
