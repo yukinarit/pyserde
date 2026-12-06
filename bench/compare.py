@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import click
+from data import SHAPES
 
 MARKER = "<!-- pyserde-benchmark -->"
 
@@ -26,14 +27,6 @@ CASES = {
     "asdict": "Convert an object to a dict (`to_dict`).",
 }
 
-SIZES = {
-    "small": "One class with 4 fields: `int`, `str`, `float`, `bool`.",
-    "medium": "A class with a list of 50 small objects.",
-    "large": "A customer with an address and 20 orders of 3 items each. It has nested "
-    "classes, lists of classes, `Optional`, `Enum`, `datetime`, `float`, and a dict "
-    "with `Union[str, bool, int]` values.",
-}
-
 RUNNERS = {
     "raw": "Code written by hand, without a library.",
     "dataclass": "`dataclasses.asdict` / `astuple` from the standard library.",
@@ -41,7 +34,7 @@ RUNNERS = {
     "pyserde-nt": "pyserde with `@serde(type_check=disabled)`. It uses orjson for JSON.",
 }
 
-# Operations per second: {"se-small": {"pyserde": 480000.0, ...}, ...}
+# Operations per second: {"se-primitive": {"pyserde": 480000.0, ...}, ...}
 Results = dict[str, dict[str, float]]
 
 
@@ -51,6 +44,17 @@ def ops(result: dict[str, float], runner: str) -> float | None:
 
 def fmt_ops(v: float | None) -> str:
     return "–" if v is None else f"{v:,.0f}"
+
+
+def fmt_short(v: float) -> str:
+    """1234567 -> 1.23M, 81734 -> 81.7k, 1000000 -> 1.00M: 3 significant digits."""
+    unit = ""
+    for u, n in (("M", 1e6), ("k", 1e3)):
+        if v >= n:
+            v, unit = v / n, u
+            break
+    digits = 0 if v >= 100 else 1 if v >= 10 else 2
+    return f"{v:.{digits}f}{unit}"
 
 
 def fmt_change(c: float) -> str:
@@ -63,8 +67,8 @@ def fmt_change(c: float) -> str:
 
 
 def split(name: str) -> tuple[str, str]:
-    case, _, size = name.rpartition("-")
-    return case, size
+    case, _, shape = name.partition("-")
+    return case, shape
 
 
 def render_diff(base: Results, head: Results, base_label: str) -> tuple[list[str], list[str]]:
@@ -91,35 +95,38 @@ def render_diff(base: Results, head: Results, base_label: str) -> tuple[list[str
 
 
 def render_libraries(head: Results) -> list[str]:
-    """One table per case: ops/s of each library and each size, for the head."""
+    """One table per case: ops/s of each library (columns) for each shape (rows)."""
     lines = []
     for case, desc in CASES.items():
         results = {split(n)[1]: r for n, r in head.items() if split(n)[0] == case}
         if not results:
             continue
-        sizes = [s for s in SIZES if s in results]
         runners: list[str] = []
         for r in results.values():
             runners += [n for n in r if n not in runners]
         lines += [
             f"#### `{case}`: {desc}",
             "",
-            "| Library | " + " | ".join(f"{s} (ops/s)" for s in sizes) + " |",
-            "| --- |" + " ---: |" * len(sizes),
+            "| Shape | " + " | ".join(runners) + " |",
+            "| --- |" + " ---: |" * len(runners),
         ]
-        for runner in runners:
+        for shape in [s for s in SHAPES if s in results]:
+            result = results[shape]
+            ref = result.get("pyserde")
+            best = max(v for n, v in result.items() if n != "raw")
             cells = []
-            for size in sizes:
-                v = ops(results[size], runner)
-                ref = ops(results[size], "pyserde")
-                best = max(ops(results[size], n) or 0 for n in runners if n != "raw")
-                text = fmt_ops(v)
-                if v is not None and ref and runner != "pyserde":
+            for runner in runners:
+                v = result.get(runner)
+                if v is None:
+                    cells.append("–")
+                    continue
+                text = fmt_short(v)
+                if ref and runner != "pyserde":
                     text += f" ({v / ref:.2f}x)"
-                if v is not None and v == best:
+                if v == best:
                     text = f"**{text}**"
                 cells.append(text)
-            lines.append(f"| {runner} | " + " | ".join(cells) + " |")
+            lines.append(f"| `{shape}` | " + " | ".join(cells) + " |")
         lines.append("")
     return lines
 
@@ -145,7 +152,8 @@ def render(base: Results, head: Results, base_label: str) -> str:
         "",
         "Operations per second (higher is better). `(1.20x)` = 1.2 times as fast as pyserde. "
         "**Bold** = the fastest library (not counting `raw`). "
-        "A library that has no API for a case is not listed in it.",
+        "`–` or a missing column = the library has no API for it. "
+        "`astuple` has no `generic` row: pyserde's `to_tuple` gives a wrong result for it.",
         "",
         *render_libraries(head),
         "</details>",
@@ -156,9 +164,9 @@ def render(base: Results, head: Results, base_label: str) -> str:
         "",
         *[f"- `{k}`: {v}" for k, v in CASES.items()],
         "",
-        "Sizes:",
+        "Shapes:",
         "",
-        *[f"- `{k}`: {v}" for k, v in SIZES.items()],
+        *[f"- `{k}`: {v}" for k, (v, _) in SHAPES.items()],
         "",
         "Runners:",
         "",
@@ -166,6 +174,7 @@ def render(base: Results, head: Results, base_label: str) -> str:
         "- Others: the library of the same name. For JSON, `raw`, `dataclass`, `attrs`, "
         "`cattrs`, `mashumaro` and `marshmallow` use the standard `json` module, "
         "and pydantic uses its own parser.",
+        "- marshmallow has no `Union` field, so it does not check `Union` values.",
         "",
         "Code: [`bench/`](https://github.com/yukinarit/pyserde/tree/main/bench)",
         "",

@@ -12,20 +12,34 @@ cd bench && uv run python bench.py -c     # draw charts into bench/charts
 
 ## Cases
 
-Each case (`se`, `de`, `astuple`, `asdict`) runs with three sizes of data:
+Each case (`se`, `de`, `astuple`, `asdict`) runs with each shape of data. A shape
+tests one kind of type:
 
-- small: one class with 4 primitive fields.
-- medium: a class with a list of 50 small objects.
-- large: a customer with an address and 20 orders of 3 items each. It has nested
-  classes, lists of classes, `Optional`, `Enum`, `datetime`, `float`, and a dict
-  with `Union[str, bool, int]` values.
+| Shape | Data |
+| --- | --- |
+| `primitive` | `int`, `str`, `float` and `bool` fields |
+| `container` | `list`, `dict` and `tuple` of primitives |
+| `optional` | `Optional` fields, half of them `None` |
+| `union` | `Union[int, str]` and `Union[str, bool, int]` |
+| `enum` | `Enum` fields, in a list and a dict too |
+| `datetime` | `datetime` and `date` fields, and lists of them |
+| `nested` | classes in classes, 3 levels |
+| `list_of_classes` | a list of 50 objects |
+| `generic` | `Page[Item]`, a `Generic[T]` class |
+| `realworld` | a customer with 20 orders: all of the above together |
 
-The data is in `data.py`. Each `*_class.py` file defines the same classes for one
-library, and `raw.py` has code written by hand.
+The classes are in `models.py`, defined once for all libraries: each `*_class.py`
+file makes them with its library's decorator or base class. The data is in `data.py`,
+and `raw.py` has code written by hand.
+
+```bash
+cd bench && uv run python bench.py -s nested -s generic  # only some shapes
+cd bench && uv run python bench.py -r pyserde            # only some runners
+```
 
 Before timing, the benchmark checks that each library returns the right data, with
 the same types (`True` is not accepted for `1`). Each library is timed 5 times, and
-each time calls the function for at least 0.2 seconds. The best time gives the
+each time calls the function for at least 0.1 seconds. The best time gives the
 operations per second.
 
 ## Compare two versions

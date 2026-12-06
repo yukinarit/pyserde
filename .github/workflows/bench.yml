@@ -46,7 +46,7 @@ jobs:
       # PYTHONPATH makes "import serde" load the base branch's source.
       - name: Run benchmark (base, pyserde only)
         working-directory: head/bench
-        run: PYTHONPATH="$GITHUB_WORKSPACE/base" uv run --frozen python bench.py --json "$RUNNER_TEMP/base.json" -o "$RUNNER_TEMP/charts"
+        run: PYTHONPATH="$GITHUB_WORKSPACE/base" uv run --frozen python bench.py --runner pyserde --json "$RUNNER_TEMP/base.json" -o "$RUNNER_TEMP/charts"
       - name: Run benchmark (PR, all libraries)
         working-directory: head/bench
         run: uv run --frozen python bench.py --full --json "$RUNNER_TEMP/head.json" -o "$RUNNER_TEMP/charts"

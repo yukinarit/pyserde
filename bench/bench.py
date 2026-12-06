@@ -18,7 +18,6 @@ import dataclasses_class as dc
 import pyserde_class as ps  # noqa: F401
 import pyserde_nt_class as pn  # noqa: F401
 import raw  # noqa: F401
-from runner import Size
 
 try:
     if python_implementation() != "PyPy":
@@ -35,7 +34,7 @@ except ImportError:
 REPEAT = 5
 
 # Each timed run calls the function as many times as it takes for this many seconds.
-MIN_TIME = 0.2
+MIN_TIME = 0.1
 
 
 @dataclass
@@ -47,6 +46,8 @@ class Opt:
     full: bool
     chart: bool
     output: Path
+    # Run only these runners, e.g. "pyserde". Empty: all of them.
+    runners: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if not self.output.exists():
@@ -125,18 +126,20 @@ runners_base = ("raw", "dc", "ps", "pn")
 runners_extra = ("da", "mc", "ms", "at", "ca", "pd")
 
 
-def run(opt: Opt, name: str, size: Size, check: Callable[[Any], None]) -> Bencher:
+def run(opt: Opt, name: str, shape: str, check: Callable[[Any], None]) -> Bencher:
     """
     Run benchmark.
     """
-    bench = Bencher(f"{name}-{size.name.lower()}", opt)
+    bench = Bencher(f"{name}-{shape}", opt)
     click.echo(f"--- {bench.name} ---")
     runners = runners_base + runners_extra if opt.full else runners_base
     for runner_name in runners:
         module = globals().get(runner_name)
         if module is None:  # Library not installed, e.g. on PyPy.
             continue
-        runner = module.new(size)
+        runner = module.new(shape)
+        if opt.runners and runner.name not in opt.runners:
+            continue
         bench.run(runner.name, getattr(runner, name), check)
     return bench
 
@@ -176,28 +179,17 @@ def same_data(expected: Any) -> Callable[[Any], None]:
     return lambda actual: assert_same(data.plain(actual), data.plain(expected))
 
 
-# What each case must return, for each size.
-TESTCASES: dict[str, dict[Size, Callable[[Any], None]]] = {
-    "se": {
-        Size.Small: same_json(data.SMALL),
-        Size.Medium: same_json(data.MEDIUM),
-        Size.Large: same_json(data.LARGE),
-    },
-    "de": {
-        Size.Small: same_data(json.loads(data.SMALL)),
-        Size.Medium: same_data(json.loads(data.MEDIUM)),
-        Size.Large: same_data(data.LARGE_DICT),
-    },
+# What each case must return, for each shape. The tuple from the standard library is
+# the expected tuple.
+TESTCASES: dict[str, dict[str, Callable[[Any], None]]] = {
+    "se": {s: same_json(data.JSON[s]) for s in data.SHAPES},
+    "de": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
+    # Not "generic": pyserde's to_tuple returns dicts, not tuples, for objects in
+    # TypeVar fields, so it would time a wrong result.
     "astuple": {
-        Size.Small: same_data(data.SMALL_TUPLE),
-        Size.Medium: same_data(data.MEDIUM_TUPLE),
-        Size.Large: same_data(dataclasses.astuple(dc.LARGE)),
+        s: same_data(dataclasses.astuple(dc.OBJECTS[s])) for s in data.SHAPES if s != "generic"
     },
-    "asdict": {
-        Size.Small: same_data(data.SMALL_DICT),
-        Size.Medium: same_data(json.loads(data.MEDIUM)),
-        Size.Large: same_data(data.LARGE_DICT),
-    },
+    "asdict": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
 }
 
 
@@ -206,6 +198,20 @@ TESTCASES: dict[str, dict[Size, Callable[[Any], None]]] = {
     "-f", "--full", type=bool, is_flag=True, default=False, help="Run full benchmark tests."
 )
 @click.option("-t", "--test", default="", help="Run specified test case only.")
+@click.option(
+    "-s",
+    "--shape",
+    "shapes",
+    multiple=True,
+    help="Run only this shape. Can be given more than once.",
+)
+@click.option(
+    "-r",
+    "--runner",
+    "runners",
+    multiple=True,
+    help="Run only this runner, e.g. pyserde. Can be given more than once.",
+)
 @click.option(
     "-c",
     "--chart",
@@ -228,18 +234,31 @@ TESTCASES: dict[str, dict[Size, Callable[[Any], None]]] = {
     type=click.Path(dir_okay=False, path_type=Path),
     help="Write the operations per second of each runner to this JSON file.",
 )
-def main(full: bool, test: str, chart: bool, output: Path, json_path: Path | None) -> None:
+def main(
+    full: bool,
+    test: str,
+    shapes: tuple[str, ...],
+    runners: tuple[str, ...],
+    chart: bool,
+    output: Path,
+    json_path: Path | None,
+) -> None:
     """
     bench.py - Benchmarking pyserde and other libraries.
     """
-    opt = Opt(full, chart, output)
+    opt = Opt(full, chart, output, runners)
     if test and test not in TESTCASES:
         raise click.BadParameter(f"choose from {', '.join(TESTCASES)}", param_hint="--test")
+    for s in shapes:
+        if s not in data.SHAPES:
+            raise click.BadParameter(f"choose from {', '.join(data.SHAPES)}", param_hint="--shape")
     tests = (test,) if test else TESTCASES
     results: dict[str, dict[str, float]] = {}
     for test in tests:
-        for size, check in TESTCASES[test].items():
-            bench = run(opt, test, size, check)
+        for shape, check in TESTCASES[test].items():
+            if shapes and shape not in shapes:
+                continue
+            bench = run(opt, test, shape, check)
             results[bench.name] = bench.ops
     if json_path:
         json_path.write_text(json.dumps(results, indent=2) + "\n")
