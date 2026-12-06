@@ -680,6 +680,10 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% elif f.skip_if -%}
   if not {{f.skip_if.name}}(subres):
     {{lvalue(f)}} = subres
+  {% elif is_flatten_opt(f) -%}
+  # A flattened field that is None adds no keys, and missing keys deserialize to None
+  if {{f.varname}} is not None:
+    {{lvalue(f)}} = subres
   {% else -%}
   if skip_none:
     if subres is not None:
@@ -845,7 +849,23 @@ def render_to_dict(
             type_check=type_check,
             lvalue=lrenderer.render,
             rvalue=renderer.render,
+            is_flatten_opt=_is_flatten_opt,
         )
+
+
+def _is_flatten_opt(arg: SeField[Any]) -> bool:
+    """
+    Test if the field is a flattened Optional[dataclass] of the class being serialized.
+    """
+    return (
+        # The parent of a field of the class itself is "obj", which has no parent
+        arg.parent is not None
+        and getattr(arg.parent, "parent", None) is None
+        and bool(arg.flatten)
+        and is_opt(arg.type)
+        and not is_bare_opt(arg.type)
+        and is_dataclass(arg[0].type)
+    )
 
 
 def render_union_func(
@@ -937,6 +957,8 @@ class Renderer:
             res = self.custom_field_serializer(arg)
         elif is_dataclass(arg.type):
             res = self.dataclass(arg)
+        elif self.func == TO_DICT and _is_flatten_opt(arg):
+            res = f"({self.opt(arg)}) if {arg.varname} is not None else None"
         elif is_opt(arg.type):
             res = self.opt(arg)
         elif is_list(arg.type):
