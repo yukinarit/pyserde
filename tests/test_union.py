@@ -1033,9 +1033,13 @@ def test_union_plain_class_members() -> None:
     assert from_dict(Foo, d) == f
     assert from_json(Foo, to_json(f)) == f
 
-    # A value of no member type is still an error.
-    with pytest.raises(SerdeError, match=r"Union\[bool, int\]"):
-        to_dict(Foo([1.5], [], [], Color.RED, Point(1), None))  # type: ignore[list-item]
+    # A value of no member type is still an error. Set it after __init__, because
+    # beartype checks the arguments of __init__ (on newer Python versions, also the
+    # items of a list).
+    bad = Foo([True], [], [], Color.RED, Point(1), None)
+    bad.bool_first = [1.5]  # type: ignore[list-item]
+    with pytest.raises(SerdeError, match=r"Can not serialize 1\.5 of type float"):
+        to_dict(bad)
 
     # The top-level path with a Union type.
     import json
