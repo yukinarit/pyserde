@@ -14,7 +14,7 @@ import types
 import uuid
 import typing
 import typing_extensions
-from collections import defaultdict, deque, Counter
+from collections import defaultdict, deque, Counter, OrderedDict
 from collections.abc import Callable, Hashable, Iterator, Sequence, MutableSequence
 from collections.abc import Mapping, MutableMapping, Set, MutableSet
 from dataclasses import is_dataclass
@@ -832,6 +832,24 @@ def is_default_dict(typ: type[Any]) -> bool:
         return issubclass(get_origin(typ), defaultdict)  # type: ignore
     except TypeError:
         return typ is defaultdict
+
+
+@cache
+def is_ordered_dict(typ: type[Any]) -> bool:
+    """
+    Test if the type is `collections.OrderedDict`.
+
+    >>> is_ordered_dict(OrderedDict[int, int])
+    True
+    >>> is_ordered_dict(OrderedDict)
+    True
+    >>> is_ordered_dict(dict[int, int])
+    False
+    """
+    try:
+        return issubclass(get_origin(typ), OrderedDict)  # type: ignore
+    except TypeError:
+        return typ is OrderedDict
 
 
 @cache

@@ -6,7 +6,7 @@ import os
 import pathlib
 import uuid
 from collections.abc import MutableSequence, MutableSet, Sequence, Set
-from collections import defaultdict, deque, Counter
+from collections import OrderedDict, defaultdict, deque, Counter
 from typing import (
     Any,
     Generic,
@@ -132,6 +132,8 @@ types: list[tuple[Any, Any, Any]] = [
     param({"a": 1}, dict[str, int]),
     param(defaultdict(int, {"a": 1}), defaultdict[str, int]),
     param(defaultdict(list, {"a": [1]}), defaultdict[str, list[int]]),
+    param(OrderedDict({"a": 1}), OrderedDict[str, int]),
+    param(OrderedDict({"a": [1]}), OrderedDict[str, list[int]]),
     param(deque([1, 2, 3]), deque[int]),  # deque
     param(deque(["a", "b"]), deque[str]),
     param(deque(), deque[int]),
