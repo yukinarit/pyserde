@@ -18,9 +18,9 @@ dependencies = [
   "pydantic>=2.11.7,<3.0",
 ]
 
-[build-system]
-requires = ["hatchling>=1.26"]
-build-backend = "hatchling.build"
+[tool.uv]
+# The benchmark is a set of scripts, not a package.
+package = false
 
 [tool.uv.sources]
 pyserde = { path = ".." }

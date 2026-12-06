@@ -1,0 +1,64 @@
+name: Benchmark
+
+# Runs the benchmark for the base branch and the PR on the same runner, and
+# uploads a Markdown report. bench-comment.yml posts it to the PR. This workflow
+# has only read access, so it is safe to run for PRs from forks.
+
+on:
+  pull_request:
+    paths:
+      - "serde/**"
+      - "bench/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/bench.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the PR
+        uses: actions/checkout@v7
+        with:
+          path: head
+      - name: Check out the base branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: base
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        working-directory: head/bench
+        run: UV_FROZEN=1 uv sync
+      # Both runs use the PR's benchmark code. pyserde is pure Python, so
+      # PYTHONPATH makes "import serde" load the base branch's source.
+      - name: Run benchmark (base)
+        working-directory: head/bench
+        run: PYTHONPATH="$GITHUB_WORKSPACE/base" uv run --frozen python bench.py --json "$RUNNER_TEMP/base.json" -o "$RUNNER_TEMP/charts"
+      - name: Run benchmark (PR)
+        working-directory: head/bench
+        run: uv run --frozen python bench.py --json "$RUNNER_TEMP/head.json" -o "$RUNNER_TEMP/charts"
+      - name: Compare
+        working-directory: head/bench
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          uv run --frozen python compare.py "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/result/comment.md"
+          echo "${{ github.event.number }}" > "$RUNNER_TEMP/result/pr_number"
+          cat "$RUNNER_TEMP/result/comment.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload result
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-result
+          path: ${{ runner.temp }}/result
+          retention-days: 7

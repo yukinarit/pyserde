@@ -54,6 +54,7 @@ class Bencher:
     number: int = 10000
     repeat: int = 5
     result: list[tuple[str, float]] = field(default_factory=list)
+    best: dict[str, float] = field(default_factory=dict)
 
     def run(
         self,
@@ -84,6 +85,8 @@ class Bencher:
 
         times = timeit.repeat(f, number=self.number, repeat=self.repeat)
         self.result.append((name, sum(times) / len(times)))
+        # timeit docs recommend the min: higher values come from noise, not the code.
+        self.best[name] = min(times)
         times_str = ", ".join([f"{t:.6f}" for t in times])
         click.echo(f"{name:40s}\t{times_str}")
         self.draw_chart()
@@ -120,7 +123,7 @@ runners_base = ("raw", "dc", "ps", "pn")
 runners_extra = ("da", "mc", "ms", "at", "ca", "pd")
 
 
-def run(opt: Opt, name: str, tc: TestCase) -> None:
+def run(opt: Opt, name: str, tc: TestCase) -> Bencher:
     """
     Run benchmark.
     """
@@ -128,8 +131,12 @@ def run(opt: Opt, name: str, tc: TestCase) -> None:
     click.echo(f"--- {bench.name} ---")
     runners = runners_base + runners_extra if opt.full else runners_base
     for runner_name in runners:
-        runner = globals()[runner_name].new(tc.size)
+        module = globals().get(runner_name)
+        if module is None:  # Library not installed, e.g. on PyPy.
+            continue
+        runner = module.new(tc.size)
         bench.run(runner.name, getattr(runner, name), tc.expected)
+    return bench
 
 
 @dataclass
@@ -244,19 +251,31 @@ TESTCASES = {
     callback=lambda _, __, p: Path(p),
     help="Output directory for charts.",
 )
-def main(full: bool, test: str, chart: bool, output: Path) -> None:
+@click.option(
+    "--json",
+    "json_path",
+    default=None,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write the best (min) time of each runner to this JSON file.",
+)
+def main(full: bool, test: str, chart: bool, output: Path, json_path: Path | None) -> None:
     """
     bench.py - Benchmarking pyserde and other libraries.
     """
     opt = Opt(full, chart, output)
+    if test and test not in TESTCASES:
+        raise click.BadParameter(f"choose from {', '.join(TESTCASES)}", param_hint="--test")
     tests = (test,) if test else TESTCASES
+    results: dict[str, dict[str, float]] = {}
     for test in tests:
         for size in Size:
-            try:
-                tc = TESTCASES[test][size]
-                run(opt, test, tc)
-            except KeyError:
-                pass
+            tc = TESTCASES[test].get(size)
+            if tc is None:
+                continue
+            bench = run(opt, test, tc)
+            results[bench.name] = bench.best
+    if json_path:
+        json_path.write_text(json.dumps(results, indent=2) + "\n")
 
 
 if __name__ == "__main__":

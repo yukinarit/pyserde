@@ -1,0 +1,58 @@
+name: Benchmark comment
+
+# Posts the report from bench.yml to the PR. It runs from the default branch
+# with write access, and runs no code from the PR: it only reads the report.
+
+on:
+  workflow_run:
+    workflows: [Benchmark]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    name: Post benchmark result
+    runs-on: ubuntu-latest
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    steps:
+      - name: Download result
+        uses: actions/download-artifact@v8
+        with:
+          name: bench-result
+          path: result
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Post or update the comment
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require("fs");
+            const marker = "<!-- pyserde-benchmark -->";
+            const prNumber = fs.readFileSync("result/pr_number", "utf8").trim();
+            if (!/^[0-9]+$/.test(prNumber)) {
+              core.setFailed(`Bad PR number: ${prNumber}`);
+              return;
+            }
+            const issue_number = Number(prNumber);
+            // The report must be for the PR's current commit.
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: issue_number });
+            if (pr.head.sha !== context.payload.workflow_run.head_sha) {
+              // For example, the PR got a new commit. Its own run posts the result.
+              core.notice(`PR #${issue_number} does not match this run. Skipping.`);
+              return;
+            }
+            let body = fs.readFileSync("result/comment.md", "utf8").slice(0, 60000);
+            if (!body.startsWith(marker)) body = `${marker}\n${body}`;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo,
+              issue_number,
+            });
+            const old = comments.find((c) => c.user.type === "Bot" && c.body.startsWith(marker));
+            if (old) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+            }

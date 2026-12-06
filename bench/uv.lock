@@ -899,19 +899,19 @@ dev = [
     { name = "mkdocs-material", specifier = ">=9.5" },
     { name = "mkdocs-static-i18n", specifier = ">=1.2" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=0.24" },
-    { name = "more-itertools", specifier = ">=10.5.0,<10.9" },
+    { name = "more-itertools", specifier = ">=10.5.0,<11.3" },
     { name = "msgpack", specifier = ">=1.2.3" },
     { name = "msgpack-types", specifier = ">=0.5,<0.9" },
-    { name = "mypy", specifier = "==2.3.1" },
+    { name = "mypy", specifier = "==2.4.1" },
     { name = "numpy", specifier = ">1.22.0,<3.0.0" },
-    { name = "pre-commit", specifier = "==4.6.2" },
+    { name = "pre-commit", specifier = "==4.7.0" },
     { name = "pyright", specifier = "==1.1.414" },
     { name = "pytest" },
     { name = "pytest-flake8" },
     { name = "pytest-watch" },
     { name = "pytest-xdist", specifier = ">=3.5.0,<4.0" },
     { name = "pyyaml" },
-    { name = "ruff", specifier = "==0.16.9" },
+    { name = "ruff", specifier = "==0.17.6" },
     { name = "tomli-w" },
     { name = "types-pyyaml", specifier = ">=6.0.9,<7.0" },
 ]
@@ -919,7 +919,7 @@ dev = [
 [[package]]
 name = "pyserde-bench"
 version = "0.1.0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
     { name = "attrs" },
     { name = "cattrs" },
