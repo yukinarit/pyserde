@@ -52,9 +52,8 @@ def render(base: Results, head: Results) -> str:
             b, h = base_times[runner], head_times[runner]
             c = change(b, h)
             is_pyserde = runner != "raw"
-            rows.append(
-                f"| {case} | {runner} | {fmt_time(b)} | {fmt_time(h)} | {fmt_change(c, is_pyserde)} |"
-            )
+            cells = [case, runner, fmt_time(b), fmt_time(h), fmt_change(c, is_pyserde)]
+            rows.append(f"| {' | '.join(cells)} |")
             if is_pyserde:
                 if c > THRESHOLD:
                     slower.append(f"`{case}` ({runner})")
