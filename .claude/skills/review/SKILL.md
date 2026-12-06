@@ -59,7 +59,7 @@ Rules:
 - Don't add `ignore-for-release`, `duplicate`, `invalid`, or `wontfix`. Those are for the maintainer.
 - For a Dependabot PR, add `build` if it has none of the labels above.
 
-Add the label with `gh pr edit <n> --add-label <label>`. Run it as `yukinarit` (see "GitHub account" in step 7). In the report, say which label you added and why, in one line.
+Add the label with `gh pr edit <n> --add-label <label>`. Only users with triage or write access to the repo can add labels (see "GitHub account" in step 7). If you can't, write the label you would pick in the report. In the report, say which label you picked and why, in one line.
 
 If there is no PR, put the label you would pick in the report, and don't run `gh pr edit`.
 
@@ -212,17 +212,27 @@ If you are reviewing a PR (the user gave a PR number or URL, or the current bran
    - If not, post a new comment.
 3. In your reply, give the comment URL and a short summary.
 
-**GitHub account.** Run all write actions on pyserde (comment, label, approve, merge) as `yukinarit`. The default `gh` account on this machine may be an Enterprise Managed User account. GitHub doesn't let those accounts write to public repos. Check the active account with `gh auth status`. If `yukinarit` is not active, switch to it for the write command only. Then switch back to the account that was active before. Do it all in one command:
+**GitHub account.** Anyone can comment on a PR. Adding labels, approving, and merging need access to the repo. Before you do these, check the access of the active `gh` account:
 
 ```
-gh auth switch --user yukinarit && gh pr comment <n> --body-file <file>; gh auth switch --user <previous-account>
+gh api repos/yukinarit/pyserde --jq .permissions
 ```
 
-Read-only commands (`gh pr view`, `gh pr diff`, `gh pr checks`, `gh run view`) work with either account.
+- `triage`, `push`, `maintain`, or `admin` is `true`: the account can add labels.
+- `push`, `maintain`, or `admin` is `true`: the account can approve and merge.
+- If the active account doesn't have the access, check the other accounts in `gh auth status`. Some accounts can't write to public repos, like Enterprise Managed User accounts. If another account that the user is logged in to has the access, switch to it for the write command only. Then switch back to the account that was active before. Do it all in one command:
+
+  ```
+  gh auth switch --user <account> && gh pr edit <n> --add-label <label>; gh auth switch --user <previous-account>
+  ```
+
+- If no account has the access, skip the step and say so in your reply.
+
+Read-only commands (`gh pr view`, `gh pr diff`, `gh pr checks`, `gh run view`) work with any account.
 
 ## 8. Dependabot PRs: approve and merge when all checks pass
 
-Check the PR author with `gh pr view <n> --json author`. If the login is `app/dependabot`, do these steps after the review:
+Check the PR author with `gh pr view <n> --json author`. If the login is `app/dependabot`, and an account can approve and merge (see "GitHub account" in step 7), do these steps after the review. If not, do a normal review only.
 
 1. Check that the diff changes only dependency files: `pyproject.toml`, `uv.lock`, the lock or project files in `bench/`, or action versions in `.github/workflows/*.yml`. If it changes anything else, stop and report it. Don't merge.
 2. Run `gh pr checks <n>`. Go on only if **every** check passed.
@@ -232,7 +242,7 @@ Check the PR author with `gh pr view <n> --json author`. If the login is `app/de
 3. Check that the PR can be merged: `gh pr view <n> --json mergeable,mergeStateStatus`. `mergeable` must be `MERGEABLE`. `mergeStateStatus` must not be `BLOCKED`, `BEHIND`, or `DIRTY`. If it is `BEHIND`, post the comment `@dependabot rebase` and stop.
 4. Approve: `gh pr review <n> --approve --body "All checks passed."`
 5. Squash and merge, like the rest of the repo history: `gh pr merge <n> --squash --delete-branch`
-   Run steps 4 and 5 as `yukinarit` (see "GitHub account" above).
+   Run steps 4 and 5 with an account that can approve and merge (see "GitHub account" in step 7).
 6. Report the result and the merged commit.
 
 For a Dependabot PR, these steps replace the usual review comment. Post a comment only if you found problems.
