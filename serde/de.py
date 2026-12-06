@@ -95,6 +95,7 @@ from .core import (
     ensure,
     fields,
     is_instance,
+    is_plain_class,
     literal_func_name,
     logger,
     union_func_name,
@@ -1298,8 +1299,10 @@ class Renderer:
 
     def union_func(self, arg: DeField[Any]) -> str:
         func_name = union_func_name(UNION_DE_PREFIX, type_args(arg.type))
+        # The union function is defined in the same globals, so call it by name
+        # instead of looking it up in serde_scope.funcs for every value.
         return (
-            f"serde_scope.funcs['{func_name}']("
+            f"{func_name}("
             "cls=cls, "
             f"data={arg.data}, "
             "reuse_instances=reuse_instances, "
@@ -1526,6 +1529,12 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
              deserialize_numbers=None):
   errors = []
   {% for t in union_args %}
+  {% if is_passthrough(t) -%}
+  # A plain primitive that is used as is: no need for the general code below.
+  if isinstance(data, {{typename(t)}}):
+    return data
+  errors.append(" Failed to deserialize into {{typename(t)}}: Not a type of {{typename(t)}}")
+  {% else -%}
   try:
     # create fake dict so we can reuse the normal render function
     {% if tagging.is_external() and is_taggable(t)  %}
@@ -1554,10 +1563,15 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
         raise Exception("Not a type of {{typename(t)}}")
     {% endif %}
     res = {{rvalue(arg(t))}}
+    {% if is_plain_class(t) -%}
+    ensure(isinstance(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    {% else -%}
     ensure(is_bearable(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    {% endif -%}
     return res
   except Exception as e:
     errors.append(f" Failed to deserialize into {{typename(t)}}: {e}")
+  {% endif -%}
   {% endfor %}
   raise SerdeError("Can not deserialize " + repr(data) + " of type " + \
           typename(type(data)) + " into {{union_name}}.\\nReasons:\\n" + "\\n".join(errors))
@@ -1747,6 +1761,22 @@ def render_union_func(
     union_name = f"Union[{', '.join([typename(a) for a in union_args])}]"
 
     renderer = Renderer(FROM_DICT, cls=cls, suppress_coerce=True)
+
+    def arg(t: Any) -> DeField[Any]:
+        return DeField(t, datavar="fake_dict", name="fake_key")
+
+    def is_passthrough(t: Any) -> bool:
+        """
+        A primitive member like `int` or `str`, whose value is used as is. Then
+        `isinstance(data, t)` is the whole check, the same as the general code gives.
+        """
+        return (
+            not Tagging.is_taggable(t)
+            and is_primitive(t)
+            and is_plain_class(t)
+            and renderer.render(arg(t)) == 'fake_dict["fake_key"]'
+        )
+
     return jinja2_env.get_template("union").render(
         func=union_func_name(UNION_DE_PREFIX, union_args),
         serde_scope=getattr(cls, SERDE_SCOPE),
@@ -1754,8 +1784,10 @@ def render_union_func(
         union_name=union_name,
         tagging=tagging,
         is_taggable=Tagging.is_taggable,
-        arg=lambda x: DeField(x, datavar="fake_dict", name="fake_key"),
+        arg=arg,
         rvalue=renderer.render,
+        is_passthrough=is_passthrough,
+        is_plain_class=is_plain_class,
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
