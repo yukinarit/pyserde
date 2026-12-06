@@ -9,6 +9,7 @@ from beartype.roar import BeartypeCallHintViolation
 from typing import (
     ClassVar,
     Generic,
+    NewType,
     Optional,
     TypeVar,
     Any,
@@ -1656,3 +1657,37 @@ def test_generic_with_generic_dataclass_arg() -> None:
     # Nested more than one level deep also works.
     f3 = Foo(Bar(Bar(10)))
     assert f3 == serde.json.from_json(Foo[Bar[Bar[int]]], serde.json.to_json(f3))
+
+
+@pytest.mark.parametrize("se,de", format_dict + format_json + format_msgpack)
+def test_new_type_container(se: Any, de: Any) -> None:
+    Bare = NewType("Bare", dict)  # type: ignore[type-arg]
+    Mapping = NewType("Mapping", dict[str, int])
+    Ids = NewType("Ids", list[int])
+
+    @serde.serde
+    class Foo:
+        bare: Bare
+        mapping: Mapping
+        ids: Ids
+
+    f = Foo(Bare({"a": "b"}), Mapping({"x": 1}), Ids([1, 2]))
+    assert f == de(Foo, se(f))
+
+
+def test_new_type_container_nested_dataclass() -> None:
+    @dataclasses.dataclass
+    class Item:
+        v: int
+
+    Items = NewType("Items", list[Item])
+    Named = NewType("Named", dict[str, Item | None])
+
+    @serde.serde
+    class Foo:
+        items: Items
+        named: Named
+
+    f = Foo(Items([Item(1)]), Named({"a": Item(2), "b": None}))
+    assert {"items": [{"v": 1}], "named": {"a": {"v": 2}, "b": None}} == serde.to_dict(f)
+    assert f == serde.from_dict(Foo, serde.to_dict(f))

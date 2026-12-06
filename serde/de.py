@@ -62,6 +62,8 @@ from .compat import (
     is_variable_tuple,
     is_pep695_type_alias,
     get_pep695_type_alias_value,
+    is_new_type_container,
+    unwrap_type_alias,
     iter_literals,
     iter_types,
     iter_unions,
@@ -1021,8 +1023,8 @@ class Renderer:
             res = "None"
         elif is_any(arg.type) or is_ellipsis(arg.type):
             res = arg.data
-        elif is_pep695_type_alias(arg.type):
-            res = self.render(dataclasses.replace(arg, type=get_pep695_type_alias_value(arg.type)))
+        elif is_pep695_type_alias(arg.type) or is_new_type_container(arg.type):
+            res = self.render(dataclasses.replace(arg, type=unwrap_type_alias(arg.type)))
         elif is_primitive(arg.type):
             # For subclasses for primitives e.g. class FooStr(str), coercing is always enabled
             res = self.primitive(arg, not is_primitive_subclass(arg.type))

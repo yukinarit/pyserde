@@ -61,6 +61,8 @@ from .compat import (
     is_variable_tuple,
     is_pep695_type_alias,
     get_pep695_type_alias_value,
+    is_new_type_container,
+    unwrap_type_alias,
     iter_types,
     iter_unions,
     type_args,
@@ -989,8 +991,8 @@ class Renderer:
         elif is_class_var(arg.type):
             arg.type = type_args(arg.type)[0]
             res = self.render(arg)
-        elif is_pep695_type_alias(arg.type):
-            res = self.render(dataclasses.replace(arg, type=get_pep695_type_alias_value(arg.type)))
+        elif is_pep695_type_alias(arg.type) or is_new_type_container(arg.type):
+            res = self.render(dataclasses.replace(arg, type=unwrap_type_alias(arg.type)))
         else:
             raise SerdeError(f"Unsupported type: {typename(arg.type)}")
 
