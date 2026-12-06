@@ -15,6 +15,8 @@ Do these steps in order:
 
 Do step 2 before step 4, so the reviews see the rebased PRs.
 
+A run can stop in the middle: the network goes down, the computer sleeps, or the session ends. The next run must go on from where the last one stopped. See "Resume after a stop" below.
+
 The repo is `yukinarit/pyserde`. Write PR comments, commit messages and PR descriptions in simple English, as in the review skill.
 
 ## 1. Get ready
@@ -34,6 +36,71 @@ The repo is `yukinarit/pyserde`. Write PR comments, commit messages and PR descr
   If no account can write, do only the read-only parts and say so in the summary.
 - "The maintainer" is the repo owner, `yukinarit`. "The maintainer's PRs" are PRs whose author login is `yukinarit`.
 - Do all git work in a git worktree in the scratchpad, never in the user's checkout. Remove each worktree when you are done. `uv run` can change `uv.lock`. If a PR doesn't need that change, restore the file with `git checkout -- uv.lock`.
+- Check that GitHub can be reached, and read the state file. See the next section.
+
+## Resume after a stop
+
+### Check the network first
+
+Run `gh api rate_limit --jq .rate.remaining` before anything else.
+
+- If it fails with a network error (for example "could not resolve host", "connection refused", or a timeout), you are offline. Don't do any step. Write one line: "Offline. The next run will go on." and stop. Don't change the state file.
+- If it fails with "HTTP 401", the login has expired. Put it under **Needs you** and stop.
+- If fewer than 200 requests are left, stop and say when the limit resets (`.rate.reset`).
+
+### The state file
+
+Keep the progress of a run in `chore-state.json` in the repo's git folder: `$(git rev-parse --git-common-dir)/chore-state.json`. It is not in the working tree, so git never commits it. It also stays after a reboot or a new session, while the scratchpad does not.
+
+```json
+{
+  "started_at": "2026-12-06T17:30:00Z",
+  "finished": false,
+  "step": 4,
+  "done": ["conflicts", "security", "review:843", "review:842"],
+  "current": "review:841",
+  "notes": ["#832, #819 and #660 have conflicts, but they are from forks."]
+}
+```
+
+- `done` lists the finished items. Use `conflicts` and `security` for steps 2 and 3, and `rebase:<n>`, `security:<package>` and `review:<n>` for single PRs and alerts.
+- `current` is the item you are working on. Write it before you start the item.
+- `notes` keeps what you need for the summary, so the summary can cover the whole run.
+
+Update the file after each item. Write the whole file again each time, with a `.tmp` file and `mv`, so a stop never leaves half a file.
+
+### At the start of a run
+
+1. If there is no state file, or `finished` is `true`, start a new run. Write a new file with `finished: false`.
+2. If `finished` is `false` and `started_at` is less than 24 hours ago, resume:
+   - Say "Resuming the run from <started_at>".
+   - Clean up: run `git worktree prune`, and remove any worktree and `pr-<n>` branch that the stopped run left. List them with `git worktree list` and `git branch --list 'pr-*'`.
+   - Skip every item in `done`.
+   - Do the `current` item again from its start. Check what already happened first (see below).
+3. If `finished` is `false` and `started_at` is 24 hours ago or more, the state is too old. Clean up as above, add "The last run stopped and was not resumed: <current>" to the summary, and start a new run.
+
+### Do an item again safely
+
+The stopped item may have done part of its work. Before each write, check if it already happened:
+
+| Item | Check first |
+|---|---|
+| Rebase and push | Compare the PR head (`gh pr view <n> --json headRefOid`) with the old SHA. If it changed and the PR is `MERGEABLE`, the push already happened. |
+| `@dependabot rebase` or `recreate` | Read the comments. Don't ask again within 24 hours. |
+| Security fix PR | Look for the branch `security/<package>-<version>` and its PR. If the branch exists but has no PR, open the PR. |
+| Review comment | The review skill updates its last review comment instead of posting a second one. |
+| Label | Adding a label twice does nothing. |
+| Dependabot approve and merge | Check `gh pr view <n> --json state,reviewDecision` first. Don't approve or merge twice. |
+
+### If the network goes down during a run
+
+If a command fails with a network error in the middle of a run:
+
+1. Don't report the failure as a result. For example, don't say a check failed or a PR has no comments.
+2. Leave `current` as it is, so the next run does it again.
+3. Stop the run. Write "Paused: offline at <item>. The next run will go on." Don't write the full summary.
+
+The next `/loop` run reads the state file and goes on. Mark the run `finished: true` only after you write the summary in step 5.
 
 ## 2. Fix conflicts
 
@@ -157,6 +224,10 @@ End with a short summary in your reply, in this order:
 4. **Reviews:** each PR you reviewed, the label, and the comment URL. Also each merge.
 
 If nothing changed since the last run, say so in one line.
+
+If this run resumed a stopped run, include the items from `notes` in the state file, so the summary covers the whole run.
+
+Then set `finished` to `true` in the state file.
 
 ## Rules
 
