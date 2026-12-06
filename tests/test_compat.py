@@ -392,3 +392,51 @@ def test_iter_literals_generic_dataclass() -> None:
 
     assert iter_literals(Wrapper) == [Literal["a", "b"]]
     assert iter_literals(Lit[int]) == [Literal["a", "b"]]
+
+
+def test_generic_dataclass_custom_field_callbacks() -> None:
+    @dataclass
+    class Opaque(Generic[T]):
+        raw: complex
+
+    @serde
+    class Wrapper:
+        item: Opaque[int] = field(
+            serializer=lambda v: str(v.raw),
+            deserializer=lambda s: Opaque(raw=complex(s)),
+        )
+
+    assert complex not in iter_types(Wrapper, skip_metadata_key="serde_serializer")
+    assert complex not in iter_types(Wrapper, skip_metadata_key="serde_deserializer")
+
+    w = Wrapper(item=Opaque(raw=2j))
+    assert to_dict(w) == {"item": "2j"}
+    assert from_dict(Wrapper, {"item": "2j"}) == w
+
+
+def test_iter_unions_optional_generic_no_duplicate_traversal() -> None:
+    import types
+
+    @dataclass
+    class Leaf(Generic[T]):
+        val: Union[int, str]
+        kind: Literal["x", "y"]
+
+    prev: Any = Leaf
+    for idx in range(10):
+        inner = prev[T]
+        layer_cls: Any = dataclass(
+            types.new_class(
+                f"OptLayer{idx}",
+                (Generic[T],),
+                exec_body=lambda ns, ann=Optional[inner]: ns.update(
+                    {"__annotations__": {"nxt": ann}}
+                ),
+            )
+        )
+        prev = layer_cls
+
+    unions = iter_unions(prev)
+    assert len(unions) == 11
+    assert unions[-1] == Union[int, str]
+    assert iter_literals(prev) == [Literal["x", "y"]]

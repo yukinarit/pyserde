@@ -348,7 +348,7 @@ def deserialize(
             )
 
         # Collect types used in the generated code.
-        for typ in iter_types(cls):
+        for typ in iter_types(cls, skip_metadata_key="serde_deserializer"):
             # When we encounter a dataclass not marked with deserialize, then also generate
             # deserialize functions for it.
             if is_dataclass_without_de(typ) and typ is not cls:
@@ -378,7 +378,7 @@ def deserialize(
             )
 
         # render literal functions
-        for literal in iter_literals(cls):
+        for literal in iter_literals(cls, skip_metadata_key="serde_deserializer"):
             literal_args = type_args(literal)
             add_func(
                 scope, literal_func_name(literal_args), render_literal_func(cls, literal_args), g

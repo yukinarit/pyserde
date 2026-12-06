@@ -333,9 +333,11 @@ def dataclass_fields(cls: type[Any]) -> Iterator[dataclasses.Field]:  # type: ig
 TypeLike = type[Any] | typing.Any
 
 
-def iter_types(cls: type[Any]) -> list[type[Any]]:
+def iter_types(cls: type[Any], skip_metadata_key: str | None = None) -> list[type[Any]]:
     """
     Iterate field types recursively.
+
+    Dataclass fields that have `skip_metadata_key` in their metadata are not traversed.
     """
     lst: set[type[Any] | Any] = set()
 
@@ -347,8 +349,11 @@ def iter_types(cls: type[Any]) -> list[type[Any]]:
             lst.add(cls)
             if isinstance(cls, type):
                 for f in dataclass_fields(cls):
-                    if not f.metadata.get("serde_skip"):
-                        recursive(f.type)
+                    if f.metadata.get("serde_skip"):
+                        continue
+                    if skip_metadata_key and f.metadata.get(skip_metadata_key):
+                        continue
+                    recursive(f.type)
         elif isinstance(cls, str):
             lst.add(cls)
         elif is_opt(cls):
@@ -429,7 +434,7 @@ def iter_unions(cls: TypeLike, skip_metadata_key: str | None = None) -> list[Typ
             recursive(get_pep695_type_alias_value(cls))
         elif is_new_type_container(cls):
             recursive(cls.__supertype__)
-        if is_dataclass(cls):
+        elif is_dataclass(cls):
             stack.append(cls)
             if isinstance(cls, type):
                 for f in dataclass_fields(cls):
@@ -464,9 +469,11 @@ def iter_unions(cls: TypeLike, skip_metadata_key: str | None = None) -> list[Typ
     return lst
 
 
-def iter_literals(cls: type[Any]) -> list[TypeLike]:
+def iter_literals(cls: type[Any], skip_metadata_key: str | None = None) -> list[TypeLike]:
     """
-    Iterate over all literals that are used in the dataclass
+    Iterate over all literals that are used in the dataclass.
+
+    Dataclass fields that have `skip_metadata_key` in their metadata are not traversed.
     """
     lst: set[type[Any] | Any] = set()
     stack: list[TypeLike] = []  # To prevent infinite recursion
@@ -477,19 +484,22 @@ def iter_literals(cls: type[Any]) -> list[TypeLike]:
 
         if is_literal(cls):
             lst.add(cls)
-        if is_union(cls):
+        elif is_union(cls):
             for arg in type_args(cls):
                 recursive(arg)
         elif is_pep695_type_alias(cls):
             recursive(get_pep695_type_alias_value(cls))
         elif is_new_type_container(cls):
             recursive(cls.__supertype__)
-        if is_dataclass(cls):
+        elif is_dataclass(cls):
             stack.append(cls)
             if isinstance(cls, type):
                 for f in dataclass_fields(cls):
-                    if not f.metadata.get("serde_skip"):
-                        recursive(f.type)
+                    if f.metadata.get("serde_skip"):
+                        continue
+                    if skip_metadata_key and f.metadata.get(skip_metadata_key):
+                        continue
+                    recursive(f.type)
             stack.pop()
         elif is_opt(cls):
             args = type_args(cls)
