@@ -23,6 +23,8 @@ uv run python compare.py base.json head.json
 
 pyserde is pure Python, so `PYTHONPATH` makes the benchmark load another copy of pyserde.
 
+The benchmark installs pyserde with the `orjson` extra, so pyserde uses orjson for JSON.
+
 ## CI
 
 For each PR that changes pyserde, `.github/workflows/bench.yml` runs this comparison

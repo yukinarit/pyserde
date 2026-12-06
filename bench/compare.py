@@ -37,8 +37,8 @@ SIZES = {
 RUNNERS = {
     "raw": "Code written by hand, without a library.",
     "dataclass": "`dataclasses.asdict` / `astuple` from the standard library.",
-    "pyserde": "pyserde with `@serde` classes.",
-    "pyserde-nt": "pyserde with `@serde(type_check=disabled)`.",
+    "pyserde": "pyserde with `@serde` classes. It uses orjson for JSON.",
+    "pyserde-nt": "pyserde with `@serde(type_check=disabled)`. It uses orjson for JSON.",
 }
 
 # {"se-small": {"number": 10000, "times": {"pyserde": 0.02, ...}}, ...}
@@ -165,7 +165,9 @@ def render(base: Results, head: Results, base_label: str) -> str:
         "Runners:",
         "",
         *[f"- `{k}`: {v}" for k, v in RUNNERS.items()],
-        "- Others: the library of the same name.",
+        "- Others: the library of the same name. For JSON, `raw`, `dataclass`, `attrs`, "
+        "`cattrs`, `mashumaro` and `marshmallow` use the standard `json` module, "
+        "and pydantic uses its own parser.",
         "",
         "Code: [`bench/`](https://github.com/yukinarit/pyserde/tree/main/bench)",
         "",
