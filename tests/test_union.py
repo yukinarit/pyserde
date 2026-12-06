@@ -993,3 +993,52 @@ def test_union_none_first_argument_order():
     # None still round-trips, and the Optional class is unaffected.
     assert to_dict(NoneFirst(None)) == {"v": None}
     assert to_dict(HasOptional(7)) == {"v": 7}
+
+
+def test_union_plain_class_members() -> None:
+    # Union members that are plain classes (int, str, an Enum, a dataclass) are
+    # checked with isinstance. Others (list[int], Optional) still use is_instance.
+    # The order of the members must stay the same.
+    import enum
+
+    class Color(enum.Enum):
+        RED = "red"
+
+    @serde
+    class Point:
+        x: int
+
+    @serde
+    class Foo:
+        bool_first: list[Union[bool, int]]
+        int_first: list[Union[int, bool]]
+        mixed: list[Union[list[int], int, str]]
+        color: Union[Color, str]
+        point: Union[Point, int]
+        maybe: Optional[Union[int, str]]
+
+    f = Foo([True, 1], [True, 1], [[1, 2], 3, "s"], Color.RED, Point(1), None)
+    d = to_dict(f)
+    assert d == {
+        "bool_first": [True, 1],
+        "int_first": [True, 1],
+        "mixed": [[1, 2], 3, "s"],
+        "color": "red",
+        "point": {"Point": {"x": 1}},
+        "maybe": None,
+    }
+    # (The Point member is left out: to_tuple serializes a dataclass in a Union as
+    # a tagged dict, which is a separate issue.)
+    assert to_tuple(f)[:4] == ([True, 1], [True, 1], [[1, 2], 3, "s"], "red")
+    assert from_dict(Foo, d) == f
+    assert from_json(Foo, to_json(f)) == f
+
+    # A value of no member type is still an error.
+    with pytest.raises(SerdeError, match=r"Union\[bool, int\]"):
+        to_dict(Foo([1.5], [], [], Color.RED, Point(1), None))  # type: ignore[list-item]
+
+    # The top-level path with a Union type.
+    import json
+
+    assert to_dict([1, "a"], c=list[Union[int, str]]) == [1, "a"]
+    assert json.loads(to_json(Point(2), cls=Union[Point, int])) == {"Point": {"x": 2}}
