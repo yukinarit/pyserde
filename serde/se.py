@@ -419,6 +419,19 @@ def to_obj(
         )
 
     try:
+        # Fast path for an object of a pyserde class: call its generated function
+        # directly. It gives the same result as the checks below, without their cost.
+        # A type in `c` (e.g. a Union) and a global class serializer for the type
+        # still take the full path.
+        if c is None:
+            scope: Scope | None = getattr(o, SERDE_SCOPE, None)
+            if scope is not None and (
+                not GLOBAL_CLASS_SERIALIZER or find_global_class_serializer(type(o)) is None
+            ):
+                func = scope.funcs.get(TO_DICT if named else TO_ITER)
+                if func is not None:
+                    return func(o, reuse_instances, convert_sets, skip_none)
+
         thisfunc = functools.partial(
             to_obj,
             named=named,

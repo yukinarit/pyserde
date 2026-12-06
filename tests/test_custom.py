@@ -12,6 +12,7 @@ from serde import (
     SerdeError,
     add_deserializer,
     add_serializer,
+    deserialize,
     field,
     from_dict,
     from_tuple,
@@ -223,6 +224,42 @@ def test_global_class_serializer_top_level_no_match() -> None:
     finally:
         GLOBAL_CLASS_SERIALIZER[:] = ser_snapshot
         GLOBAL_CLASS_DESERIALIZER[:] = de_snapshot
+
+
+def test_global_class_serializer_for_serde_class_top_level() -> None:
+    # to_dict/to_tuple call the generated function of a pyserde class directly.
+    # A global serializer registered for that class must still win, also when it
+    # is added after the first call, and stop applying when it is removed.
+    @serde
+    class Point:
+        x: int
+
+    class PointSerializer(ClassSerializer):
+        @dispatch
+        def serialize(self, value: Point) -> str:
+            return f"Point({value.x})"
+
+    assert to_dict(Point(1)) == {"x": 1}
+    ser_snapshot = list(GLOBAL_CLASS_SERIALIZER)
+    add_serializer(PointSerializer())
+    try:
+        assert to_dict(Point(1)) == "Point(1)"
+        assert to_tuple(Point(1)) == "Point(1)"
+    finally:
+        GLOBAL_CLASS_SERIALIZER[:] = ser_snapshot
+    assert to_dict(Point(1)) == {"x": 1}
+    assert to_tuple(Point(1)) == (1,)
+
+
+def test_to_dict_deserialize_only_class() -> None:
+    # A class with only @deserialize has no generated to_dict, so to_dict must
+    # still take the full path and serialize it.
+    @deserialize
+    class Foo:
+        a: int
+
+    assert to_dict(Foo(1)) == {"a": 1}
+    assert to_tuple(Foo(1)) == (1,)
 
 
 def test_custom_serializer_with_field_attributes() -> None:
