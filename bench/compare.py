@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import click
 
@@ -30,8 +29,9 @@ CASES = {
 SIZES = {
     "small": "One class with 4 fields: `int`, `str`, `float`, `bool`.",
     "medium": "A class with a list of 50 small objects.",
-    "large": "A customer record with a dict of unions, a list of 100 strings, "
-    "and a dict of 5 lists of 50 ints.",
+    "large": "A customer with an address and 20 orders of 3 items each. It has nested "
+    "classes, lists of classes, `Optional`, `Enum`, `datetime`, `float`, and a dict "
+    "with `Union[str, bool, int]` values.",
 }
 
 RUNNERS = {
@@ -41,14 +41,12 @@ RUNNERS = {
     "pyserde-nt": "pyserde with `@serde(type_check=disabled)`. It uses orjson for JSON.",
 }
 
-# {"se-small": {"number": 10000, "times": {"pyserde": 0.02, ...}}, ...}
-Results = dict[str, dict[str, Any]]
+# Operations per second: {"se-small": {"pyserde": 480000.0, ...}, ...}
+Results = dict[str, dict[str, float]]
 
 
-def ops(result: dict[str, Any], runner: str) -> float | None:
-    """Operations per second, from the number of calls and the best time."""
-    t = result["times"].get(runner)
-    return result["number"] / t if t else None
+def ops(result: dict[str, float], runner: str) -> float | None:
+    return result.get(runner)
 
 
 def fmt_ops(v: float | None) -> str:
@@ -102,7 +100,7 @@ def render_libraries(head: Results) -> list[str]:
         sizes = [s for s in SIZES if s in results]
         runners: list[str] = []
         for r in results.values():
-            runners += [n for n in r["times"] if n not in runners]
+            runners += [n for n in r if n not in runners]
         lines += [
             f"#### `{case}`: {desc}",
             "",

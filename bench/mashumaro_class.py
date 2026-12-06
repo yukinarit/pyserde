@@ -1,8 +1,10 @@
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
-from typing import Union
+from typing import Optional, Union
 
 import data
+from data import Status
 from mashumaro.mixins.json import DataClassJSONMixin
 from runner import Runner, Size
 
@@ -21,50 +23,49 @@ class Medium(DataClassJSONMixin):
 
 
 @dataclass
+class Address(DataClassJSONMixin):
+    street: str
+    city: str
+    country: str
+    postal_code: str
+
+
+@dataclass
+class Item(DataClassJSONMixin):
+    product_id: int
+    name: str
+    price: float
+    quantity: int
+    tags: list[str]
+
+
+@dataclass
+class Order(DataClassJSONMixin):
+    order_id: str
+    status: Status
+    created_at: datetime
+    items: list[Item]
+    shipping_address: Optional[Address]
+    note: Optional[str]
+
+
+@dataclass
 class Large(DataClassJSONMixin):
     customer_id: int
     name: str
     email: str
-    preferences: dict[str, Union[str, bool, int]] = field(default_factory=dict)
-    items_list: list[str] = field(default_factory=list)
-    nested_data: dict[str, list[int]] = field(default_factory=dict)
-    loyalty_points: int = 0
-    created_at: str = ""
+    created_at: datetime
+    address: Address
+    preferences: dict[str, Union[str, bool, int]]
+    orders: list[Order]
+    loyalty_points: int
 
 
 SMALL = Small(**data.args_sm)
 
 MEDIUM = Medium([Small(**d) for d in data.args_md])
 
-
-# Create Large instance
-def create_large_instance() -> Large:
-    return Large(
-        customer_id=12345,
-        name="John Smith",
-        email="john@example.com",
-        preferences={
-            "theme": "dark",
-            "notifications": True,
-            "language": "en",
-            "max_budget": 5000,
-            "auto_renew": False,
-            "privacy_level": 3,
-        },
-        items_list=["laptop", "mouse", "keyboard", "monitor", "speakers"] * 20,  # 100 items
-        nested_data={
-            "category_1": list(range(50)),
-            "category_2": list(range(50, 100)),
-            "category_3": list(range(100, 150)),
-            "category_4": list(range(150, 200)),
-            "category_5": list(range(200, 250)),
-        },
-        loyalty_points=1250,
-        created_at="2024-01-15T10:30:00Z",
-    )
-
-
-LARGE = create_large_instance()
+LARGE = data.make_large(Large, Address, Order, Item)
 
 
 def new(size: Size) -> Runner:

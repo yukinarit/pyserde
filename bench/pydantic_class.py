@@ -1,7 +1,9 @@
+from datetime import datetime
 from functools import partial
-from typing import Any, Union
+from typing import Any, Optional, Union
 
 import data
+from data import Status
 from pydantic import BaseModel
 from runner import Runner, Size
 
@@ -17,50 +19,46 @@ class Medium(BaseModel):
     inner: list[Small] = []
 
 
+class Address(BaseModel):
+    street: str
+    city: str
+    country: str
+    postal_code: str
+
+
+class Item(BaseModel):
+    product_id: int
+    name: str
+    price: float
+    quantity: int
+    tags: list[str]
+
+
+class Order(BaseModel):
+    order_id: str
+    status: Status
+    created_at: datetime
+    items: list[Item]
+    shipping_address: Optional[Address]
+    note: Optional[str]
+
+
 class Large(BaseModel):
     customer_id: int
     name: str
     email: str
-    preferences: dict[str, Union[str, bool, int]] = {}
-    items_list: list[str] = []
-    nested_data: dict[str, list[int]] = {}
-    loyalty_points: int = 0
-    created_at: str = ""
+    created_at: datetime
+    address: Address
+    preferences: dict[str, Union[str, bool, int]]
+    orders: list[Order]
+    loyalty_points: int
 
 
 SMALL = Small(**data.args_sm)
 
 MEDIUM = Medium(inner=[Small(**d) for d in data.args_md])
 
-
-# Create Large instance with simpler structure but complex data
-def create_large_instance() -> Large:
-    return Large(
-        customer_id=12345,
-        name="John Smith",
-        email="john@example.com",
-        preferences={
-            "theme": "dark",
-            "notifications": True,
-            "language": "en",
-            "max_budget": 5000,
-            "auto_renew": False,
-            "privacy_level": 3,
-        },
-        items_list=["laptop", "mouse", "keyboard", "monitor", "speakers"] * 20,  # 100 items
-        nested_data={
-            "category_1": list(range(50)),
-            "category_2": list(range(50, 100)),
-            "category_3": list(range(100, 150)),
-            "category_4": list(range(150, 200)),
-            "category_5": list(range(200, 250)),
-        },
-        loyalty_points=1250,
-        created_at="2024-01-15T10:30:00Z",
-    )
-
-
-LARGE = create_large_instance()
+LARGE = data.make_large(Large, Address, Order, Item)
 
 
 def new(size: Size) -> Runner:

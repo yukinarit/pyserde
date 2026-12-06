@@ -1,4 +1,19 @@
+"""
+Benchmark data shared by all libraries.
+
+Each library module defines its own classes for the same shapes:
+
+- Small: one class with 4 primitive fields.
+- Medium: a class with a list of 50 Small objects.
+- Large: a customer with an address and 20 orders of 3 items each. It has nested
+  classes, lists of classes, `Optional`, `Enum`, `datetime`, `float`, and a dict
+  with a `Union` value type.
+"""
+
+import enum
 import json
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 SMALL = '{"i": 10, "s": "foo", "f": 100.0, "b": true}'
@@ -9,61 +24,57 @@ SMALL_DICT = json.loads(SMALL)
 
 MEDIUM = f'{{"inner": [{",".join([SMALL] * 50)}]}}'
 
-MEDIUM_TUPLE = ([[SMALL_TUPLE] * 50],)
-
-json_md = (
-    '{"i": 10, "s": "foo", "f": 100.0, "b": true,'
-    '"i2": 10, "s2": "foo", "f2": 100.0, "b2": true,'
-    '"i3": 10, "s3": "foo", "f3": 100.0, "b3": true,'
-    '"i4": 10, "s4": "foo", "f4": 100.0, "b4": true,'
-    '"i5": 10, "s5": "foo", "f5": 100.0, "b5": true}'
-)
-
-json_pri_container = (
-    '{"v": [1, 2, 3, 4, 5], "d": {"foo": 10, "fuga": 20}, "foo": 30, "t": [true, false, true]}'
-)
+MEDIUM_TUPLE = ([SMALL_TUPLE] * 50,)
 
 args_sm = {"i": 10, "s": "foo", "f": 100.0, "b": True}
 
 args_md = [args_sm] * 50
 
-# Large test data with lists, dicts, nested structures and unions
-json_large_nested = (
-    '{"customer_id": 12345, "name": "John Smith", "email": "john@example.com", '
-    '"address": {"street": "123 Main St", "city": "New York", '
-    '"country": "USA", "postal_code": "10001"}, '
-    '"orders": [{"order_id": "ORD-001", "items": [{"product_id": 1, "name": "Laptop", '
-    '"price": 999.99, "quantity": 1, "tags": ["electronics", "computer"]}, '
-    '{"product_id": 2, "name": "Mouse", "price": 29.99, "quantity": 2, '
-    '"tags": ["electronics", "accessory"]}], '
-    '"total": 1059.97, "status": "shipped", '
-    '"metadata": {"priority": "high", "notes": "Express delivery"}}, '
-    '{"order_id": "ORD-002", "items": [{"product_id": 3, "name": "Book", '
-    '"price": 19.99, "quantity": 3, "tags": ["books", "education"]}], '
-    '"total": 59.97, "status": "processing", "metadata": {"priority": "normal", "notes": null}}], '
-    '"preferences": {"theme": "dark", "notifications": true, '
-    '"language": "en", "max_budget": 5000}, '
-    '"loyalty_points": 1250, "created_at": "2024-01-15T10:30:00Z"}'
-)
 
-# Generate LARGE JSON data programmatically to avoid long lines
+class Status(enum.Enum):
+    PENDING = "pending"
+    SHIPPED = "shipped"
+    DELIVERED = "delivered"
 
 
-def _create_large_data() -> dict[str, Any]:
-    items_list = ["laptop", "mouse", "keyboard", "monitor", "speakers"] * 20
-    nested_data = {
-        "category_1": list(range(50)),
-        "category_2": list(range(50, 100)),
-        "category_3": list(range(100, 150)),
-        "category_4": list(range(150, 200)),
-        "category_5": list(range(200, 250)),
-    }
-
-    return {
-        "customer_id": 12345,
-        "name": "John Smith",
-        "email": "john@example.com",
-        "preferences": {
+def make_large(
+    large: Callable[..., Any],
+    address: Callable[..., Any],
+    order: Callable[..., Any],
+    item: Callable[..., Any],
+) -> Any:
+    """
+    Build the Large object with the given classes. The keyword order is the field order.
+    """
+    home = address(street="123 Main St", city="New York", country="USA", postal_code="10001")
+    statuses = list(Status)
+    orders = [
+        order(
+            order_id=f"ORD-{i:03}",
+            status=statuses[i % len(statuses)],
+            created_at=datetime(2024, 1, 1, 10, 30) + timedelta(days=i),
+            items=[
+                item(
+                    product_id=i * 10 + j,
+                    name=f"Product {i}-{j}",
+                    price=9.99 + j * 10.5,
+                    quantity=j + 1,
+                    tags=["electronics", f"tag-{j}"],
+                )
+                for j in range(3)
+            ],
+            shipping_address=home if i % 2 == 0 else None,
+            note=f"Note for order {i}" if i % 3 == 0 else None,
+        )
+        for i in range(20)
+    ]
+    return large(
+        customer_id=12345,
+        name="John Smith",
+        email="john@example.com",
+        created_at=datetime(2024, 1, 15, 10, 30),
+        address=home,
+        preferences={
             "theme": "dark",
             "notifications": True,
             "language": "en",
@@ -71,66 +82,36 @@ def _create_large_data() -> dict[str, Any]:
             "auto_renew": False,
             "privacy_level": 3,
         },
-        "items_list": items_list,
-        "nested_data": nested_data,
-        "loyalty_points": 1250,
-        "created_at": "2024-01-15T10:30:00Z",
-    }
+        orders=orders,
+        loyalty_points=1250,
+    )
 
 
-LARGE = json.dumps(_create_large_data())
+def json_default(o: Any) -> Any:
+    """`default` for `json.dumps`: how JSON writes `datetime` and `Enum`."""
+    if isinstance(o, datetime):
+        return o.isoformat()
+    if isinstance(o, enum.Enum):
+        return o.value
+    raise TypeError(f"{type(o).__name__} is not JSON serializable")
 
-# Complex nested args for large data
-args_large = {
-    "customer_id": 12345,
-    "name": "John Smith",
-    "email": "john@example.com",
-    "address": {
-        "street": "123 Main St",
-        "city": "New York",
-        "country": "USA",
-        "postal_code": "10001",
-    },
-    "orders": [
-        {
-            "order_id": "ORD-001",
-            "items": [
-                {
-                    "product_id": 1,
-                    "name": "Laptop",
-                    "price": 999.99,
-                    "quantity": 1,
-                    "tags": ["electronics", "computer"],
-                },
-                {
-                    "product_id": 2,
-                    "name": "Mouse",
-                    "price": 29.99,
-                    "quantity": 2,
-                    "tags": ["electronics", "accessory"],
-                },
-            ],
-            "total": 1059.97,
-            "status": "shipped",
-            "metadata": {"priority": "high", "notes": "Express delivery"},
-        },
-        {
-            "order_id": "ORD-002",
-            "items": [
-                {
-                    "product_id": 3,
-                    "name": "Book",
-                    "price": 19.99,
-                    "quantity": 3,
-                    "tags": ["books", "education"],
-                }
-            ],
-            "total": 59.97,
-            "status": "processing",
-            "metadata": {"priority": "normal", "notes": None},
-        },
-    ],
-    "preferences": {"theme": "dark", "notifications": True, "language": "en", "max_budget": 5000},
-    "loyalty_points": 1250,
-    "created_at": "2024-01-15T10:30:00Z",
-}
+
+def plain(o: Any) -> Any:
+    """
+    Convert a value to the JSON shape (dicts, lists and primitives), to compare the
+    results of different libraries. Objects become dicts of their attributes.
+    """
+    if isinstance(o, (datetime, enum.Enum)):
+        return json_default(o)
+    if isinstance(o, dict):
+        return {k: plain(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [plain(v) for v in o]
+    if hasattr(o, "__dict__"):
+        return {k: plain(v) for k, v in vars(o).items()}
+    return o
+
+
+LARGE_DICT = plain(make_large(dict, dict, dict, dict))
+
+LARGE = json.dumps(LARGE_DICT)
