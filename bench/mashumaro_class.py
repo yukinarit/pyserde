@@ -1,94 +1,24 @@
-from dataclasses import dataclass, field
+"""
+mashumaro with `DataClassJSONMixin`. A generic class needs a subclass with the type
+argument, so the generic case uses `class ItemPage(Page[Item])`.
+"""
+
+from dataclasses import dataclass
 from functools import partial
-from typing import Union
 
 import data
+import models
 from mashumaro.mixins.json import DataClassJSONMixin
-from runner import Runner, Size
+from runner import Runner
+
+ns = models.define(dataclass, base=(DataClassJSONMixin,), generic_subclass=True)
+
+OBJECTS = {shape: data.build(shape, ns) for shape in data.SHAPES}
 
 
-@dataclass
-class Small(DataClassJSONMixin):
-    i: int
-    s: str
-    f: float
-    b: bool
-
-
-@dataclass
-class Medium(DataClassJSONMixin):
-    inner: list[Small] = field(default_factory=list)
-
-
-@dataclass
-class Large(DataClassJSONMixin):
-    customer_id: int
-    name: str
-    email: str
-    preferences: dict[str, Union[str, bool, int]] = field(default_factory=dict)
-    items_list: list[str] = field(default_factory=list)
-    nested_data: dict[str, list[int]] = field(default_factory=dict)
-    loyalty_points: int = 0
-    created_at: str = ""
-
-
-SMALL = Small(**data.args_sm)
-
-MEDIUM = Medium([Small(**d) for d in data.args_md])
-
-
-# Create Large instance
-def create_large_instance() -> Large:
-    return Large(
-        customer_id=12345,
-        name="John Smith",
-        email="john@example.com",
-        preferences={
-            "theme": "dark",
-            "notifications": True,
-            "language": "en",
-            "max_budget": 5000,
-            "auto_renew": False,
-            "privacy_level": 3,
-        },
-        items_list=["laptop", "mouse", "keyboard", "monitor", "speakers"] * 20,  # 100 items
-        nested_data={
-            "category_1": list(range(50)),
-            "category_2": list(range(50, 100)),
-            "category_3": list(range(100, 150)),
-            "category_4": list(range(150, 200)),
-            "category_5": list(range(200, 250)),
-        },
-        loyalty_points=1250,
-        created_at="2024-01-15T10:30:00Z",
+def new(shape: str) -> Runner:
+    obj = OBJECTS[shape]
+    cls = data.top_class(shape, ns)
+    return Runner(
+        "mashumaro", obj.to_json, partial(cls.from_json, data.JSON[shape]), None, obj.to_dict
     )
-
-
-LARGE = create_large_instance()
-
-
-def new(size: Size) -> Runner:
-    name = "mashumaro"
-    if size == Size.Small:
-        unp = SMALL
-        pac = data.SMALL
-        cls = Small
-    elif size == Size.Medium:
-        unp = MEDIUM  # type: ignore[assignment]
-        pac = data.MEDIUM
-        cls = Medium  # type: ignore[assignment]
-    elif size == Size.Large:
-        unp = LARGE  # type: ignore[assignment]
-        pac = data.LARGE
-        cls = Large  # type: ignore[assignment]
-    return Runner(name, unp, partial(se, unp), partial(de, cls, pac), None, None)
-
-
-def se(obj: Union[Small, Medium, Large]) -> str:
-    return obj.to_json()  # type: ignore[return-value]
-
-
-def de(
-    cls: Union[type[Small], type[Medium], type[Large]], data: str
-) -> Union[Small, Medium, Large]:
-    return cls.from_json(data)

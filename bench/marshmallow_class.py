@@ -1,87 +1,140 @@
+"""
+marshmallow with schemas for the dataclasses of dataclasses_class.py, and `json`
+for JSON. marshmallow has no `Union` or generic field, so `Union` values use `Raw`
+(not checked), and `Page[Item]` is a plain schema with a nested `Item`.
+"""
+
 import json
 from functools import partial
-from typing import Any, Union
+from typing import Any
 
 import data
 import marshmallow as ms
-from dataclasses_class import LARGE, MEDIUM, SMALL, Large, Medium, Small
-from runner import Runner, Size
+from data import Status
+from dataclasses_class import OBJECTS, ns
+from marshmallow import fields
+from runner import Runner
 
 
-class SmallSchema(ms.Schema):
-    class Meta:
-        render_module = json
+def schema(cls: Any, **fields_: Any) -> ms.Schema:
+    """A schema with `fields_` that loads into `cls`."""
 
-    i = ms.fields.Int()
-    s = ms.fields.Str()
-    f = ms.fields.Float()
-    b = ms.fields.Boolean()
+    def make(self: ms.Schema, d: dict[str, Any], **kwargs: Any) -> Any:
+        return cls(**d)
 
-    @ms.post_load
-    def make_small(self, data: dict[str, Any], **kwargs: Any) -> Small:
-        return Small(**data)
-
-
-class MediumSchema(ms.Schema):
-    class Meta:
-        render_module = json
-
-    inner = ms.fields.List(ms.fields.Nested(SmallSchema))
-
-    @ms.post_load
-    def make_medium(self, data: dict[str, Any], **kwargs: Any) -> Medium:
-        return Medium(list(data["inner"]))
+    attrs = {
+        **fields_,
+        "Meta": type("Meta", (), {"render_module": json}),
+        "make": ms.post_load(make),
+    }
+    return type(f"{cls.__name__}Schema", (ms.Schema,), attrs)()
 
 
-class LargeSchema(ms.Schema):
-    class Meta:
-        render_module = json
-
-    customer_id = ms.fields.Int()
-    name = ms.fields.Str()
-    email = ms.fields.Str()
-    preferences = ms.fields.Dict()
-    items_list = ms.fields.List(ms.fields.Str())
-    nested_data = ms.fields.Dict()
-    loyalty_points = ms.fields.Int()
-    created_at = ms.fields.Str()
-
-    @ms.post_load
-    def make_large(self, data: dict[str, Any], **kwargs: Any) -> Large:
-        return Large(**data)
+def nested(s: ms.Schema, **kwargs: Any) -> fields.Nested:
+    return fields.Nested(type(s), **kwargs)
 
 
-def new(size: Size) -> Runner:
-    name = "marshmallow"
-    if size == Size.Small:
-        unp = SMALL
-        pac = data.SMALL
-        schema = SmallSchema()
-    elif size == Size.Medium:
-        unp = MEDIUM
-        pac = data.MEDIUM
-        schema = MediumSchema()  # type: ignore[assignment]
-    elif size == Size.Large:
-        unp = LARGE
-        pac = data.LARGE
-        schema = LargeSchema()  # type: ignore[assignment]
+def raw_list(**kwargs: Any) -> fields.List:
+    return fields.List(fields.Raw(), **kwargs)
+
+
+primitive = schema(ns.Primitive, i=fields.Int(), s=fields.Str(), f=fields.Float(), b=fields.Bool())
+leaf = schema(ns.Leaf, x=fields.Int(), y=fields.Str())
+branch = schema(ns.Branch, name=fields.Str(), leaf=nested(leaf), leaves=fields.List(nested(leaf)))
+address = schema(
+    ns.Address,
+    street=fields.Str(),
+    city=fields.Str(),
+    country=fields.Str(),
+    postal_code=fields.Str(),
+)
+item = schema(
+    ns.Item,
+    product_id=fields.Int(),
+    name=fields.Str(),
+    price=fields.Float(),
+    quantity=fields.Int(),
+    tags=fields.List(fields.Str()),
+)
+order = schema(
+    ns.Order,
+    order_id=fields.Str(),
+    status=fields.Enum(Status, by_value=True),
+    created_at=fields.DateTime(),
+    items=fields.List(nested(item)),
+    shipping_address=nested(address, allow_none=True),
+    note=fields.Str(allow_none=True),
+)
+
+SCHEMAS: dict[str, ms.Schema] = {
+    "primitive": primitive,
+    "container": schema(
+        ns.Container,
+        ints=fields.List(fields.Int()),
+        strs=fields.List(fields.Str()),
+        scores=fields.Dict(keys=fields.Str(), values=fields.Float()),
+        matrix=fields.Dict(keys=fields.Str(), values=fields.List(fields.Int())),
+        point=fields.Tuple((fields.Int(), fields.Int(), fields.Int())),
+    ),
+    "optional": schema(
+        ns.Optionals,
+        i=fields.Int(allow_none=True),
+        s=fields.Str(allow_none=True),
+        f=fields.Float(allow_none=True),
+        b=fields.Bool(allow_none=True),
+        primitive=nested(primitive, allow_none=True),
+        other=nested(primitive, allow_none=True),
+        ints=fields.List(fields.Int(), allow_none=True),
+        strs=fields.List(fields.Str(), allow_none=True),
+    ),
+    "union": schema(
+        ns.Unions,
+        ids=raw_list(),
+        settings=fields.Dict(keys=fields.Str(), values=fields.Raw()),
+        value=fields.Raw(),
+    ),
+    "enum": schema(
+        ns.Enums,
+        status=fields.Enum(Status, by_value=True),
+        statuses=fields.List(fields.Enum(Status, by_value=True)),
+        by_name=fields.Dict(keys=fields.Str(), values=fields.Enum(Status, by_value=True)),
+    ),
+    "datetime": schema(
+        ns.Times,
+        created_at=fields.DateTime(),
+        day=fields.Date(),
+        timestamps=fields.List(fields.DateTime()),
+        days=fields.List(fields.Date()),
+    ),
+    "nested": schema(ns.Root, id=fields.Int(), left=nested(branch), right=nested(branch)),
+    "list_of_classes": schema(ns.PrimitiveList, items=fields.List(nested(primitive))),
+    "generic": schema(
+        ns.ItemPage,
+        items=fields.List(nested(item)),
+        total=fields.Int(),
+        next_cursor=fields.Str(allow_none=True),
+    ),
+    "realworld": schema(
+        ns.Customer,
+        customer_id=fields.Int(),
+        name=fields.Str(),
+        email=fields.Str(),
+        created_at=fields.DateTime(),
+        address=nested(address),
+        preferences=fields.Dict(keys=fields.Str(), values=fields.Raw()),
+        orders=fields.List(nested(order)),
+        loyalty_points=fields.Int(),
+    ),
+}
+
+
+def new(shape: str) -> Runner:
+    obj = OBJECTS[shape]
+    s = SCHEMAS[shape]
     return Runner(
-        name,
-        unp,
-        partial(se, schema, unp),
-        partial(de, schema, pac),
+        "marshmallow",
+        partial(s.dumps, obj),
+        partial(s.loads, data.JSON[shape]),
         None,
-        partial(asdict, schema, unp),
+        partial(s.dump, obj),
     )
-
-
-def se(schema: ms.Schema, obj: Union[Small, Medium, Large]) -> str:
-    return schema.dumps(obj)  # type: ignore[no-any-return]
-
-
-def de(schema: ms.Schema, data: str) -> Union[Small, Medium, Large]:
-    return schema.loads(data)
-
-
-def asdict(schema: ms.Schema, obj: Union[Small, Medium, Large]) -> dict[str, Any]:
-    return schema.dump(obj)  # type: ignore[no-any-return]

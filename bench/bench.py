@@ -3,10 +3,10 @@ bench.py - Benchmarking pyserde.
 """
 
 from __future__ import annotations
+import dataclasses
 import json
 import timeit
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from platform import python_implementation
 from collections.abc import Callable
@@ -18,7 +18,6 @@ import dataclasses_class as dc
 import pyserde_class as ps  # noqa: F401
 import pyserde_nt_class as pn  # noqa: F401
 import raw  # noqa: F401
-from runner import Size
 
 try:
     if python_implementation() != "PyPy":
@@ -31,6 +30,12 @@ try:
 except ImportError:
     pass
 
+# How many times each runner is timed. The best one is used.
+REPEAT = 5
+
+# Each timed run calls the function as many times as it takes for this many seconds.
+MIN_TIME = 0.1
+
 
 @dataclass
 class Opt:
@@ -41,6 +46,8 @@ class Opt:
     full: bool
     chart: bool
     output: Path
+    # Run only these runners, e.g. "pyserde". Empty: all of them.
+    runners: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if not self.output.exists():
@@ -51,41 +58,27 @@ class Opt:
 class Bencher:
     name: str
     opt: Opt
-    number: int = 10000
-    repeat: int = 5
-    result: list[tuple[str, float]] = field(default_factory=list)
+    # Operations per second of each runner, from the best run.
+    ops: dict[str, float] = field(default_factory=dict)
 
-    def run(
-        self,
-        name: str,
-        func: Callable[..., Any] | None,
-        expected: Any | Callable[[Any], bool] | None = None,
-        **kwargs: Any,
-    ) -> None:
+    def run(self, name: str, func: Callable[[], Any] | None, check: Callable[[Any], None]) -> None:
         """
-        Run benchmark.
+        Check the result of `func`, then time it.
         """
         if not func:
             return
 
-        f: Callable[[], Any]
-        if kwargs:
-            f = partial(func, **kwargs)
-        else:
-            f = func
+        try:
+            check(func())
+        except AssertionError as e:
+            raise AssertionError(f"{self.name}: {name} returned a wrong result: {e}") from e
 
-        # Evaluate result only once.
-        if expected:
-            actual = f()
-            if callable(expected):
-                expected(actual)
-            else:
-                assert actual == expected, f"Expected: {expected}, Actual: {actual}"
-
-        times = timeit.repeat(f, number=self.number, repeat=self.repeat)
-        self.result.append((name, sum(times) / len(times)))
-        times_str = ", ".join([f"{t:.6f}" for t in times])
-        click.echo(f"{name:40s}\t{times_str}")
+        timer = timeit.Timer(func)
+        number = autorange(timer)
+        times = timer.repeat(repeat=REPEAT, number=number)
+        # timeit docs recommend the min: higher values come from noise, not the code.
+        self.ops[name] = number / min(times)
+        click.echo(f"{name:20s}\t{self.ops[name]:>14,.0f} ops/s\t({REPEAT} runs of {number} calls)")
         self.draw_chart()
 
     def draw_chart(self) -> None:
@@ -95,13 +88,13 @@ class Bencher:
                 import numpy as np
                 import seaborn as sns  # type: ignore[import]
 
-                x = np.array([r[0] for r in self.result])
-                y = np.array([r[1] for r in self.result])
+                x = np.array(list(self.ops))
+                y = np.array(list(self.ops.values()))
                 chart = sns.barplot(x=x, y=y, palette="rocket")
-                chart.set(ylabel=f"Elapsed time for {self.number} requests [sec]")
+                chart.set(ylabel="Operations per second (higher is better)")
                 for p in chart.patches:
                     chart.annotate(
-                        format(p.get_height(), ".4f"),
+                        format(p.get_height(), ",.0f"),
                         (p.get_x() + p.get_width() / 2.0, p.get_height()),
                         ha="center",
                         va="center",
@@ -115,112 +108,88 @@ class Bencher:
                 pass
 
 
+def autorange(timer: timeit.Timer) -> int:
+    """
+    The number of calls that takes at least MIN_TIME seconds.
+    Like `timeit.Timer.autorange`, which stops at 0.2 seconds.
+    """
+    number = 1
+    while True:
+        for n in (number, number * 2, number * 5):
+            if timer.timeit(n) >= MIN_TIME:
+                return n
+        number *= 10
+
+
 runners_base = ("raw", "dc", "ps", "pn")
 
 runners_extra = ("da", "mc", "ms", "at", "ca", "pd")
 
 
-def run(opt: Opt, name: str, tc: TestCase) -> None:
+def run(opt: Opt, name: str, shape: str, check: Callable[[Any], None]) -> Bencher:
     """
     Run benchmark.
     """
-    bench = Bencher(f"{name}-{tc.size.name.lower()}", opt, tc.number)
+    bench = Bencher(f"{name}-{shape}", opt)
     click.echo(f"--- {bench.name} ---")
     runners = runners_base + runners_extra if opt.full else runners_base
     for runner_name in runners:
-        runner = globals()[runner_name].new(tc.size)
-        bench.run(runner.name, getattr(runner, name), tc.expected)
+        module = globals().get(runner_name)
+        if module is None:  # Library not installed, e.g. on PyPy.
+            continue
+        runner = module.new(shape)
+        if opt.runners and runner.name not in opt.runners:
+            continue
+        bench.run(runner.name, getattr(runner, name), check)
+    return bench
 
 
-@dataclass
-class TestCase:
-    size: Size
-    expected: Any | Callable[[Any], bool]
-    number: int
-
-    @classmethod
-    def make(cls, size: Size, expected: Any = None, number: int = 10000) -> dict[Size, TestCase]:
-        return {size: TestCase(size, expected, number)}
-
-
-def equals_small(x: Any) -> None:
-    y = dc.SMALL
-    assert x.i == y.i and x.s == y.s and x.f == y.f and x.b == y.b, f"Expected: {x}, Actual: {y}"
-
-
-def equals_medium(x: Any) -> None:
-    y = dc.MEDIUM
-    for xs, ys in zip(x.inner, y.inner, strict=True):
-        assert (
-            xs.i == xs.i and xs.s == ys.s and xs.f == ys.f and xs.b == ys.b
-        ), f"Expected: {x}, Actual: {y}"
-
-
-def equals_large(x: Any) -> None:
-    """Validate large deserialized data structure"""
-    # Use different reference based on the library type
-    if hasattr(type(x), "model_fields"):  # Pydantic model
-        try:
-            import pydantic_class as pd
-
-            y = pd.LARGE
-        except ImportError:
-            y = ps.LARGE
+def assert_same(actual: Any, expected: Any, path: str = "$") -> None:
+    """
+    Check that `actual` equals `expected`, with the same types. So `True` is not
+    accepted for `1`, and `1` is not accepted for `1.0`.
+    """
+    if isinstance(expected, dict):
+        assert isinstance(actual, dict), f"{path}: expected a dict, got {actual!r}"
+        assert actual.keys() == expected.keys(), f"{path}: keys {list(actual)} != {list(expected)}"
+        for k, v in expected.items():
+            assert_same(actual[k], v, f"{path}.{k}")
+    elif isinstance(expected, list):
+        assert isinstance(actual, list), f"{path}: expected a list, got {actual!r}"
+        assert len(actual) == len(expected), f"{path}: length {len(actual)} != {len(expected)}"
+        for i, (a, e) in enumerate(zip(actual, expected, strict=True)):
+            assert_same(a, e, f"{path}[{i}]")
     else:
-        y = ps.LARGE
-
-    assert (
-        x.customer_id == y.customer_id
-    ), f"Customer ID mismatch: {x.customer_id} != {y.customer_id}"
-    assert x.name == y.name, f"Name mismatch: {x.name} != {y.name}"
-    assert x.email == y.email, f"Email mismatch: {x.email} != {y.email}"
-    assert len(x.items_list) == len(
-        y.items_list
-    ), f"Items list length mismatch: {len(x.items_list)} != {len(y.items_list)}"
-    assert len(x.nested_data) == len(
-        y.nested_data
-    ), f"Nested data keys mismatch: {len(x.nested_data)} != {len(y.nested_data)}"
-    assert (
-        x.loyalty_points == y.loyalty_points
-    ), f"Loyalty points mismatch: {x.loyalty_points} != {y.loyalty_points}"
-    assert x.created_at == y.created_at, f"Created at mismatch: {x.created_at} != {y.created_at}"
-
-    # Validate preferences
-    assert x.preferences["theme"] == y.preferences["theme"], "Theme preference mismatch"
-    assert (
-        x.preferences["notifications"] == y.preferences["notifications"]
-    ), "Notifications preference mismatch"
-
-    # Validate nested data structure
-    assert "category_1" in x.nested_data, "category_1 not found in nested_data"
-    assert (
-        len(x.nested_data["category_1"]) == 50
-    ), f"category_1 length mismatch: {len(x.nested_data['category_1'])}"
+        assert (
+            type(actual) is type(expected) and actual == expected
+        ), f"{path}: expected {expected!r}, got {actual!r}"
 
 
-TESTCASES = {
-    "se": {
-        **TestCase.make(Size.Small, lambda x: json.loads(x) == json.loads(data.SMALL)),
-        **TestCase.make(
-            Size.Medium, lambda x: json.loads(x) == json.loads(data.MEDIUM), number=500
-        ),
-        **TestCase.make(Size.Large, lambda x: json.loads(x) == json.loads(data.LARGE), number=100),
-    },
-    "de": {
-        **TestCase.make(Size.Small, equals_small),
-        **TestCase.make(Size.Medium, equals_medium, number=500),
-        **TestCase.make(Size.Large, equals_large, number=100),
-    },
+def same_json(expected: str) -> Callable[[Any], None]:
+    """For `se`: the result is a JSON string with the same data."""
+    return lambda actual: assert_same(json.loads(actual), json.loads(expected))
+
+
+def same_data(expected: Any) -> Callable[[Any], None]:
+    """
+    For `de`, `astuple` and `asdict`: the result has the same data. Libraries return
+    different types (a dataclass or a pydantic model, `datetime` or `str`), so both
+    sides are converted to the JSON shape first.
+    """
+    return lambda actual: assert_same(data.plain(actual), data.plain(expected))
+
+
+# What each case must return, for each shape. The tuple from the standard library is
+# the expected tuple.
+TESTCASES: dict[str, dict[str, Callable[[Any], None]]] = {
+    "se": {s: same_json(data.JSON[s]) for s in data.SHAPES},
+    "de": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
+    # Not "generic": pyserde's to_tuple returns dicts, not tuples, for objects in
+    # TypeVar fields, so it would time a wrong result.
     "astuple": {
-        **TestCase.make(Size.Small, data.SMALL_TUPLE),
-        **TestCase.make(Size.Medium, number=500),
-        **TestCase.make(Size.Large, number=100),
+        s: same_data(dataclasses.astuple(dc.OBJECTS[s])) for s in data.SHAPES if s != "generic"
     },
-    "asdict": {
-        **TestCase.make(Size.Small, data.SMALL_DICT),
-        **TestCase.make(Size.Medium, number=500),
-        **TestCase.make(Size.Large, number=100),
-    },
+    "asdict": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
 }
 
 
@@ -229,6 +198,20 @@ TESTCASES = {
     "-f", "--full", type=bool, is_flag=True, default=False, help="Run full benchmark tests."
 )
 @click.option("-t", "--test", default="", help="Run specified test case only.")
+@click.option(
+    "-s",
+    "--shape",
+    "shapes",
+    multiple=True,
+    help="Run only this shape. Can be given more than once.",
+)
+@click.option(
+    "-r",
+    "--runner",
+    "runners",
+    multiple=True,
+    help="Run only this runner, e.g. pyserde. Can be given more than once.",
+)
 @click.option(
     "-c",
     "--chart",
@@ -244,19 +227,41 @@ TESTCASES = {
     callback=lambda _, __, p: Path(p),
     help="Output directory for charts.",
 )
-def main(full: bool, test: str, chart: bool, output: Path) -> None:
+@click.option(
+    "--json",
+    "json_path",
+    default=None,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write the operations per second of each runner to this JSON file.",
+)
+def main(
+    full: bool,
+    test: str,
+    shapes: tuple[str, ...],
+    runners: tuple[str, ...],
+    chart: bool,
+    output: Path,
+    json_path: Path | None,
+) -> None:
     """
     bench.py - Benchmarking pyserde and other libraries.
     """
-    opt = Opt(full, chart, output)
+    opt = Opt(full, chart, output, runners)
+    if test and test not in TESTCASES:
+        raise click.BadParameter(f"choose from {', '.join(TESTCASES)}", param_hint="--test")
+    for s in shapes:
+        if s not in data.SHAPES:
+            raise click.BadParameter(f"choose from {', '.join(data.SHAPES)}", param_hint="--shape")
     tests = (test,) if test else TESTCASES
+    results: dict[str, dict[str, float]] = {}
     for test in tests:
-        for size in Size:
-            try:
-                tc = TESTCASES[test][size]
-                run(opt, test, tc)
-            except KeyError:
-                pass
+        for shape, check in TESTCASES[test].items():
+            if shapes and shape not in shapes:
+                continue
+            bench = run(opt, test, shape, check)
+            results[bench.name] = bench.ops
+    if json_path:
+        json_path.write_text(json.dumps(results, indent=2) + "\n")
 
 
 if __name__ == "__main__":
