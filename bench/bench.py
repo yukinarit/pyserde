@@ -256,7 +256,8 @@ TESTCASES = {
     "json_path",
     default=None,
     type=click.Path(dir_okay=False, path_type=Path),
-    help="Write the best (min) time of each runner to this JSON file.",
+    help="Write the number of calls per run and the best (min) time of each runner"
+    " to this JSON file.",
 )
 def main(full: bool, test: str, chart: bool, output: Path, json_path: Path | None) -> None:
     """
@@ -266,14 +267,14 @@ def main(full: bool, test: str, chart: bool, output: Path, json_path: Path | Non
     if test and test not in TESTCASES:
         raise click.BadParameter(f"choose from {', '.join(TESTCASES)}", param_hint="--test")
     tests = (test,) if test else TESTCASES
-    results: dict[str, dict[str, float]] = {}
+    results: dict[str, dict[str, Any]] = {}
     for test in tests:
         for size in Size:
             tc = TESTCASES[test].get(size)
             if tc is None:
                 continue
             bench = run(opt, test, tc)
-            results[bench.name] = bench.best
+            results[bench.name] = {"number": bench.number, "times": bench.best}
     if json_path:
         json_path.write_text(json.dumps(results, indent=2) + "\n")
 
