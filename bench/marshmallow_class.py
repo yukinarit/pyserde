@@ -107,7 +107,7 @@ SCHEMAS: dict[str, ms.Schema] = {
         days=fields.List(fields.Date()),
     ),
     "nested": schema(ns.Root, id=fields.Int(), left=nested(branch), right=nested(branch)),
-    "list_of_classes": schema(ns.PrimitiveList, items=fields.List(nested(primitive))),
+    "list-of-classes": schema(ns.PrimitiveList, items=fields.List(nested(primitive))),
     "generic": schema(
         ns.ItemPage,
         items=fields.List(nested(item)),
