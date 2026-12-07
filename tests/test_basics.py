@@ -1820,3 +1820,66 @@ def test_new_type_container_top_level() -> None:
     assert serde.json.from_json(Items, '[{"v": 1}]') == [Item(1)]
     assert serde.json.to_json(Items([Item(1)])) == '[{"v":1}]'
     assert serde.toml.from_toml(NItem, "v = 1") == Item(1)
+
+
+def test_to_dict_literal_and_field_paths() -> None:
+    # to_dict builds the dict as one literal when skip_none is False and every field
+    # is a plain key. Other classes, and skip_none=True, use the per-field code.
+    # Both must give the same keys, values and order.
+    @serde.serde(rename_all="camelcase")
+    class Inner:
+        inner_value: int
+        maybe: Optional[str]
+
+    @serde.serde
+    class Plain:
+        a: int
+        b: Optional[str]
+        renamed: int = serde.field(rename="Renamed")
+        hidden: int = serde.field(default=0, skip=True)
+        inner: Optional[Inner] = None
+
+    p = Plain(1, None, 2, 3, Inner(4, None))
+    assert serde.to_dict(p) == {
+        "a": 1,
+        "b": None,
+        "Renamed": 2,
+        "inner": {"innerValue": 4, "maybe": None},
+    }
+    assert list(serde.to_dict(p)) == ["a", "b", "Renamed", "inner"]
+    assert serde.to_dict(p, skip_none=True) == {"a": 1, "Renamed": 2, "inner": {"innerValue": 4}}
+    assert serde.from_dict(Plain, serde.to_dict(p)) == Plain(1, None, 2, 0, Inner(4, None))
+
+    # skip_if and flatten need the per-field code.
+    @serde.serde
+    class WithSkipIf:
+        a: int
+        b: list[int] = serde.field(default_factory=list, skip_if_false=True)
+
+    assert serde.to_dict(WithSkipIf(1)) == {"a": 1}
+    assert serde.to_dict(WithSkipIf(1, [2])) == {"a": 1, "b": [2]}
+
+    @serde.serde
+    class Point:
+        x: int
+        y: Optional[int]
+
+    @serde.serde
+    class Flattened:
+        a: int
+        point: Point = serde.field(flatten=True)
+
+    assert serde.to_dict(Flattened(1, Point(2, None))) == {"a": 1, "x": 2, "y": None}
+
+    T = TypeVar("T")
+
+    @serde.serde
+    class Box(Generic[T]):
+        value: T
+        rest: Optional[T] = None
+
+    assert serde.to_dict(Box[Inner](Inner(1, None))) == {
+        "value": {"innerValue": 1, "maybe": None},
+        "rest": None,
+    }
+    assert serde.to_dict(Box[Inner](Inner(1, None)), skip_none=True) == {"value": {"innerValue": 1}}

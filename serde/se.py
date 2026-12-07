@@ -420,6 +420,19 @@ def to_obj(
         )
 
     try:
+        # Fast path for an object of a pyserde class: call its generated function
+        # directly. It gives the same result as the checks below, without their cost.
+        # A type in `c` (e.g. a Union) and a global class serializer for the type
+        # still take the full path.
+        if c is None:
+            scope: Scope | None = getattr(o, SERDE_SCOPE, None)
+            if scope is not None and (
+                not GLOBAL_CLASS_SERIALIZER or find_global_class_serializer(type(o)) is None
+            ):
+                func = scope.funcs.get(TO_DICT if named else TO_ITER)
+                if func is not None:
+                    return func(o, reuse_instances, convert_sets, skip_none)
+
         thisfunc = functools.partial(
             to_obj,
             named=named,
@@ -672,9 +685,18 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
+  {% if literal_fields is not none -%}
+  if not skip_none:
+    return {
+    {% for key, f in literal_fields -%}
+      "{{key}}": {{rvalue(f)}},
+    {% endfor -%}
+    }
+
+  {% endif -%}
   res = {}
   {% for f in fields -%}
   {% if not (f.skip or f.skip_serializing) -%}
@@ -710,7 +732,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
   res = {{rvalue(field)}}
@@ -724,7 +746,7 @@ def {{func}}(obj, reuse_instances=None, convert_sets=None, skip_none=False):
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
   return (
@@ -741,7 +763,7 @@ def {{func}}(obj, reuse_instances=None, convert_sets=None, skip_none=False):
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
   res = {{rvalue(field)}}
@@ -854,15 +876,35 @@ def render_to_dict(
             rvalue=renderer.render,
         )
     else:
+        fields = list(sefields(cls, serialize_class_var))
         return jinja2_env.get_template("dict").render(
             func=TO_DICT,
             serde_scope=serde_scope,
-            fields=sefields(cls, serialize_class_var),
+            fields=fields,
+            literal_fields=_literal_fields(fields, lrenderer, case),
             type_check=type_check,
             lvalue=lrenderer.render,
             rvalue=renderer.render,
             is_flatten_opt=_is_flatten_opt,
         )
+
+
+def _literal_fields(
+    fields: Iterable[SeField[Any]], lrenderer: LRenderer, case: str | None
+) -> list[tuple[str, SeField[Any]]] | None:
+    """
+    The (key, field) pairs to build the dict as one literal when `skip_none` is False,
+    or None if a field needs more than `res["key"] = value`: `flatten` or `skip_if`.
+    """
+    pairs = []
+    for f in fields:
+        if f.skip or f.skip_serializing:
+            continue
+        key = f.conv_name(case)
+        if f.skip_if or _is_flatten_opt(f) or lrenderer.render(f) != f'res["{key}"]':
+            return None
+        pairs.append((key, f))
+    return pairs
 
 
 def _is_flatten_opt(arg: SeField[Any]) -> bool:
