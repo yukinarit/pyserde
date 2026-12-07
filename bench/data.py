@@ -15,6 +15,9 @@ from pathlib import Path, PurePath
 from typing import Any
 from uuid import UUID
 
+LEVELS = ("debug", "info", "warning", "error")
+CODES = (200, 404, 500)
+
 
 class Status(enum.Enum):
     PENDING = "pending"
@@ -66,6 +69,11 @@ SHAPES: dict[str, tuple[str, str]] = {
         "`UUID`, `Decimal` and `Path` fields, `list[UUID]` (10) and `list[Decimal]` "
         "(10). JSON has them as strings.",
         "StdlibTypes",
+    ),
+    "literal": (
+        "`Literal` of `str` and of `int` fields, `list[Literal]` (20 each) and "
+        "`dict[str, Literal]` (5).",
+        "Literals",
     ),
 }
 
@@ -193,6 +201,13 @@ _BUILDERS: dict[str, Callable[[Any], Any]] = {
         path=Path("/var/data/report.csv"),
         ids=[UUID(int=i) for i in range(10)],
         prices=[Decimal(f"{i}.25") for i in range(10)],
+    ),
+    "literal": lambda ns: ns.Literals(
+        level="warning",
+        code=404,
+        levels=[LEVELS[i % 4] for i in range(20)],
+        codes=[CODES[i % 3] for i in range(20)],
+        by_name={f"service-{i}": LEVELS[i % 4] for i in range(5)},
     ),
 }
 

@@ -30,6 +30,7 @@ tests one kind of type:
 | `class-union` | `Union[Cat, Dog]` of classes, untagged, told apart by a `Literal` field |
 | `set-deque` | `set`, `frozenset` and `deque` |
 | `stdlib-types` | `UUID`, `Decimal` and `Path` |
+| `literal` | `Literal` of `str` and of `int`, in a list and a dict too |
 
 The classes are in `models.py`, defined once for all libraries: each `*_class.py`
 file makes them with its library's decorator or base class. The data is in `data.py`,
