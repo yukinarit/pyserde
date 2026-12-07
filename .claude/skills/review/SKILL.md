@@ -1,0 +1,255 @@
+---
+name: review
+description: Review a pyserde change (the current branch, or a PR number or URL). Find out what the PR does and add a label, check CI, find missing tests, find bugs, and post the review as a PR comment. Approve and merge Dependabot PRs when all checks pass. Use when the user asks to review a branch or PR in pyserde, check CI, or check tests for a change.
+---
+
+# pyserde review
+
+Do these steps in order:
+
+1. Find what to review.
+2. Find out what the PR does, and add a label.
+3. Check CI.
+4. Find missing tests.
+5. Look for bugs.
+6. Write one report.
+7. Post the report on the PR.
+8. For a Dependabot PR: approve and merge it if all checks pass.
+
+Write the report in simple English. Use short sentences and common words. Many readers are not native English speakers.
+
+## 1. Find what to review
+
+- If the user gives a PR number or URL, use it: `gh pr view <n> --json number,headRefName,baseRefName,title,url,author`
+- If not, use the current branch. Find its PR with `gh pr view --json number,url,headRefName`. There may be no PR.
+- Get the diff:
+  - For a PR: `gh pr diff <n>`
+  - For a local branch: `git diff main...HEAD`, and `git diff HEAD` for changes that are not committed yet.
+- List the changed files with `--name-only`. Group them: `serde/`, `tests/`, `examples/`, `docs/`, and config (`.github/`, `pyproject.toml`, `uv.lock`, `.pre-commit-config.yaml`).
+
+To run code from a PR, check it out in a git worktree in the scratchpad: `git fetch origin pull/<n>/head:pr-<n>` and then `git worktree add <dir> pr-<n>`. This keeps the user's branch as it is. Remove the worktree and the branch when you are done. `uv run` can change `uv.lock`. If it does, restore the file with `git checkout -- uv.lock`.
+
+## 2. Find out what the PR does, and add a label
+
+Read the PR title, the description, the linked issues, and the diff. Decide what the PR really does. The title can be wrong or too short, so trust the diff.
+
+Write one or two sentences about it in simple English. Put them at the top of the report, in a "What this PR does" section. For a bug fix, the "What this PR fixes" section in step 6 replaces it.
+
+Then pick the most fitting label. The labels decide the section in the release notes (`.github/release.yml`):
+
+| Label | Use it when the PR |
+|---|---|
+| `bug` | fixes wrong behavior in `serde/` |
+| `enhancement` | adds a feature or a new option, or supports a new type or Python version |
+| `breaking-change` | changes behavior or API in a way that can break user code. Add it together with `bug` or `enhancement`. |
+| `performance` | makes (de)serialization faster or use less memory, with no change in behavior |
+| `refactoring` | changes code in `serde/` with no change in behavior |
+| `test` | changes only `tests/` |
+| `documentation` | changes only `docs/`, `README.md`, docstrings, or `CLAUDE.md` / `AGENTS.md` |
+| `example` | changes only `examples/` |
+| `ci` | changes `.github/workflows/`, or tools for agents like `.claude/` |
+| `build` | changes dependencies, `pyproject.toml`, `uv.lock`, `Makefile`, or the build and release setup |
+| `style` | changes only formatting |
+
+Rules:
+
+- Pick one main label: the one for the most important change. A bug fix with tests is `bug`, not `test`.
+- Add `breaking-change` too if users must change their code. Explain why in the report.
+- If the PR already has a label from the list above, keep it. If you think it is wrong, say so in the report, but don't change it.
+- Don't add `ignore-for-release`, `duplicate`, `invalid`, or `wontfix`. Those are for the maintainer.
+- For a Dependabot PR, add `build` if it has none of the labels above.
+
+Add the label with `gh pr edit <n> --add-label <label>`. Only users with triage or write access to the repo can add labels (see "GitHub account" in step 7). If you can't, write the label you would pick in the report. In the report, say which label you picked and why, in one line.
+
+If there is no PR, put the label you would pick in the report, and don't run `gh pr edit`.
+
+## 3. Check CI
+
+CI is in `.github/workflows/check.yml`. It runs on pull requests. The jobs are:
+
+| Job | What it runs |
+|---|---|
+| `Check Python 3.11 … 3.15` | `make test` three times: default, `--extra orjson`, and `--extra sqlalchemy`. `make examples` runs only on the newest Python. |
+| `Check formatting` | `make check-format` (trailing whitespace, end of file, black) |
+| `Lint` | `make lint` (ruff) |
+| `Type check` | `make typecheck` (pyright and mypy) |
+
+Steps:
+
+1. If there is a PR, run `gh pr checks <n>`. For each failed check:
+   - Find the run ID: `gh run list --branch <branch> --limit 5`
+   - Read the error: `gh run view <run-id> --log-failed | tail -100`
+   - Note the job, the Python version, the extra (default, orjson, or sqlalchemy), and the first real error.
+2. For each failure, decide which kind it is:
+   - This change caused it.
+   - It also fails on `main`. Check with `gh run list --branch main --limit 3`.
+   - It is flaky or an infrastructure problem, like a network error or a bug in the Python 3.15 pre-release.
+3. CI may not run at all. If there is no PR, the checks are still pending, or the runs say `action_required`, say so. (`action_required` means a PR from a fork is waiting for a maintainer to approve the workflow.) Then run the same checks locally:
+   - `make test`
+   - `make check`
+   - If the change touches orjson or sqlalchemy code, also run `uv sync --extra orjson` (or `--extra sqlalchemy`) and `make test`. Then run `uv sync` to go back to the default.
+   - Don't run every Python version locally unless the user asks.
+4. If `examples/` changed, run `make examples`. Check that `examples/runner.py` lists every new or renamed example, and no removed ones.
+
+If `gh` is not logged in, tell the user to run `! gh auth login`. Then go on with the local checks.
+
+## 4. Find missing tests
+
+For each change in behavior in `serde/`, check that a test covers it. Read the changed functions. Then search `tests/` for the new names, options, and types.
+
+Where tests for each module are:
+
+| Source | Tests |
+|---|---|
+| `serde/core.py` (field attributes, `field()`, type resolution, `@serde` options) | `tests/test_core.py`, `tests/test_basics.py`, `tests/test_custom.py`, `tests/test_flatten.py`, `tests/test_skip_serializing_deserializing.py`, `tests/test_transparent.py` |
+| `serde/se.py` | `tests/test_se.py`, and round-trip tests in `tests/test_basics.py` |
+| `serde/de.py` | `tests/test_de.py`, and round-trip tests in `tests/test_basics.py` |
+| `serde/compat.py` (type inspection) | `tests/test_compat.py`, `tests/test_typing.py`, `tests/test_type_alias.py`, `tests/test_lazy_type_evaluation.py`, `tests/test_pep649.py` |
+| Union, Literal, type checks | `tests/test_union.py`, `tests/test_literal.py`, `tests/test_type_check.py`, `tests/test_beartype.py` |
+| Collections | `tests/test_sequence.py`, `tests/test_mapping.py`, `tests/test_set_abc.py`, `tests/test_deque.py`, `tests/test_counter.py` |
+| `serde/json.py`, `toml.py`, `yaml.py` | `tests/test_json.py`, `tests/test_toml.py`, `tests/test_yaml.py` |
+| `serde/numpy.py` | `tests/test_numpy.py` |
+| `serde/sqlalchemy.py` | `tests/test_sqlalchemy.py` (runs only with the `sqlalchemy` extra) |
+| Old custom (de)serializer API | `tests/test_legacy_custom.py` |
+
+Look for these gaps:
+
+- **All formats.** Round-trip tests should run over the format lists in `tests/common.py` (`all_formats`, `format_json`, `format_toml`, and others), not only `to_dict` and `from_dict`. Formats are different. TOML can't store `None`. Tuple formats work differently from dict formats. msgpack and pickle have their own code. A test for one format does not test the others.
+- **Both directions.** A change in `se.py` usually needs a test in `de.py` too, and the other way around. Look for a round trip: `de(T, se(obj)) == obj`.
+- **Every option value.** pyserde generates code, and many options change the generated code. Test each value of each option the change touches. Examples: `rename_all`, `skip_if`, `deny_unknown_fields`, `type_check` (strict, coerce, disabled), `transparent`, `flatten`, `reuse_instances`, `convert_sets`, `skip_none`.
+- **Optional, Union, nested, generic.** Test support for a new type in each of these places: as a field, as `Optional[...]`, in a container, in a `Union`, and in a generic dataclass.
+- **Errors.** Each new check or error needs a test with `pytest.raises(SerdeError, ...)` or the specific error.
+- **orjson.** Some JSON behavior is different with orjson: dict keys that are not strings, numpy, datetime, and `option=`. A test for this must pass with both the standard json module and orjson.
+- **Python versions.** Some features only work on some Python versions. Examples are code behind `sys.version_info` checks, PEP 695 `type` aliases, PEP 649 lazy annotations, and 3.14 or 3.15 behavior. Their tests need `pytest.mark.skipif` for older versions. CI runs Python 3.11 to 3.15.
+- **Doctests.** `make test` runs `--doctest-modules serde`. Examples in public docstrings must still pass.
+- **Examples and docs.** A new feature for users should usually get an example in `examples/` (added to `examples/runner.py`) and a note in `docs/`.
+
+For each gap, give the source line (`serde/de.py:LINE`) and a short test sketch. Say which test file to use, which format list from `common.py` to use, and what to assert.
+
+It helps to compare `main` and the PR. Write a small script, run it with the `serde/` code from each one, and show the results in a table.
+
+## 5. Look for bugs
+
+Read the diff for bugs. Focus on the parts that are special to pyserde:
+
+- **Generated code in `se.py` and `de.py`:** names and string escaping in the generated source, names that leak from the scope, `Optional` and `None`, defaults and `default_factory`.
+- **Type inspection in `compat.py` on every Python from 3.11 to 3.15:** differences in `get_origin` and `get_args`, `typing` and `collections.abc` aliases, `X | Y` (PEP 604), `TypeAliasType`, and forward references.
+- **Caches and registries:** the class scope and the global custom (de)serializers. Look for wrong cache keys, and for data shared between classes by mistake.
+- **Public API:** changes in `serde/__init__.py` that break user code without a deprecation step.
+- **Speed:** slower hot paths in the generated `to_dict` and `from_dict`, like an extra `isinstance` check for each field or an import on each call.
+
+Also check the project rules in `CLAUDE.md` and `AGENTS.md`. `examples/runner.py` must match the examples. Code must pass black, ruff, pyright, and mypy.
+
+Before you report a bug, try to reproduce it with a small script. If you can't reproduce it, say so. Don't write "probably".
+
+## 6. Write one report
+
+Put the most important things first.
+
+If the PR fixes a bug, start with a "What this PR fixes" section. Explain it so a reader can understand it without reading the code:
+
+- **The bug:** what went wrong for users, with a small code example. Show the input, the result before the fix, and the expected result.
+- **The cause:** why it happened, with a link to the line.
+- **The fix:** what the PR changes, and why that fixes it.
+- **Scope:** other cases the fix also changes, like other formats, `Optional`, `flatten`, or other options. Check these on `main` and on the PR, and show the results in a table.
+
+Don't only repeat the PR description. Reproduce the bug on `main` and confirm the fix on the PR. If you can't reproduce the bug, say so.
+
+The example code must be short and complete, so a reader can copy it and run it. Run it yourself on `main` and on the PR, and paste the real output. Don't guess the output.
+
+````
+## What this PR does
+(Not for bug fixes.) <one or two sentences>
+
+Label: `<label>`. <one line: why>
+
+## What this PR fixes
+(Only for bug fixes. Put the label line at the end of this section.)
+
+**The bug:** <one or two sentences: what users saw>
+
+```python
+from serde import serde, field, from_dict, to_dict
+
+@serde
+class Foo:
+    a: int = field(rename="z", alias=["b"])
+
+print(to_dict(Foo(1)))                 # {'z': 1}
+print(from_dict(Foo, to_dict(Foo(1))))
+```
+
+- Before (main): `SerdeError: missing required field 'z' while deserializing Foo`
+- After (this PR): `Foo(a=1)`
+
+**The cause:** <why, with a link to the line>
+**The fix:** <what changed>
+**Scope:** <table of cases: main vs. this PR>
+
+## CI
+<✅ all passed | ❌ N failed | ⏳ pending | no PR>. For each failed job: the job name, the cause, and if this change caused it.
+
+## Missing tests
+1. serde/de.py:123 — <behavior> has no test. Add it to tests/test_de.py and run it over all_formats: <sketch>
+
+## Issues
+1. serde/se.py:45 — <bug>. Input that causes it: <input>
+
+## Notes
+Small things, and follow-ups for docs and examples.
+````
+
+(The example code in this template is from PR #831. Write a new example for each PR.)
+
+## 7. Post the report on the PR
+
+If you are reviewing a PR (the user gave a PR number or URL, or the current branch has an open PR), post the report as a PR comment:
+
+1. Write the report to a file in the scratchpad. Start it with a `## Automated review` heading. Make line references links to the PR's head commit, like `https://github.com/yukinarit/pyserde/blob/<head-sha>/serde/de.py#L123`. Get the SHA with `gh pr view <n> --json headRefOid`.
+2. Post it with `gh pr comment <n> --body-file <file>`.
+   - Look for a comment from an earlier review. Search for the heading in `gh pr view <n> --comments`.
+   - If your last comment on the PR is that review, update it with `gh pr comment <n> --edit-last --body-file <file>`.
+   - If not, post a new comment.
+3. In your reply, give the comment URL and a short summary.
+
+**GitHub account.** Anyone can comment on a PR. Adding labels, approving, and merging need access to the repo. Before you do these, check the access of the active `gh` account:
+
+```
+gh api repos/yukinarit/pyserde --jq .permissions
+```
+
+- `triage`, `push`, `maintain`, or `admin` is `true`: the account can add labels.
+- `push`, `maintain`, or `admin` is `true`: the account can approve and merge.
+- If the active account doesn't have the access, check the other accounts in `gh auth status`. Some accounts can't write to public repos, like Enterprise Managed User accounts. If another account that the user is logged in to has the access, switch to it for the write command only. Then switch back to the account that was active before. Do it all in one command:
+
+  ```
+  gh auth switch --user <account> && gh pr edit <n> --add-label <label>; gh auth switch --user <previous-account>
+  ```
+
+- If no account has the access, skip the step and say so in your reply.
+
+Read-only commands (`gh pr view`, `gh pr diff`, `gh pr checks`, `gh run view`) work with any account.
+
+## 8. Dependabot PRs: approve and merge when all checks pass
+
+Check the PR author with `gh pr view <n> --json author`. If the login is `app/dependabot`, and an account can approve and merge (see "GitHub account" in step 7), do these steps after the review. If not, do a normal review only.
+
+1. Check that the diff changes only dependency files: `pyproject.toml`, `uv.lock`, the lock or project files in `bench/`, or action versions in `.github/workflows/*.yml`. If it changes anything else, stop and report it. Don't merge.
+2. Run `gh pr checks <n>`. Go on only if **every** check passed.
+   - If a check is pending, report that and stop. Don't wait, and don't merge.
+   - If a check failed, report it as in step 3 above. Don't merge.
+   - If no checks ran (for example, a workflow is waiting for approval), treat it as not passed.
+3. Check that the PR can be merged: `gh pr view <n> --json mergeable,mergeStateStatus`. `mergeable` must be `MERGEABLE`. `mergeStateStatus` must not be `BLOCKED`, `BEHIND`, or `DIRTY`. If it is `BEHIND`, post the comment `@dependabot rebase` and stop.
+4. Approve: `gh pr review <n> --approve --body "All checks passed."`
+5. Squash and merge, like the rest of the repo history: `gh pr merge <n> --squash --delete-branch`
+   Run steps 4 and 5 with an account that can approve and merge (see "GitHub account" in step 7).
+6. Report the result and the merged commit.
+
+For a Dependabot PR, these steps replace the usual review comment. Post a comment only if you found problems.
+
+## Rules
+
+- If there is no PR, show the report only in your reply.
+- Approve PRs only in step 8. Never use "request changes".
+- Don't change files unless the user asks.
+- If the user asks you to add the missing tests: write them, run `make fmt`, `make check`, and `make test`, and report the results.

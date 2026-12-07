@@ -17,7 +17,7 @@ Here is the list of the supported types. See the simple example for each type in
 * [`typing.Optional`](https://docs.python.org/3/library/typing.html#typing.Optional) [^5]
 * [`typing.Union`](https://docs.python.org/3/library/typing.html#typing.Union) [^6] [^7] [^8]
 * User defined class with [`@dataclass`](https://docs.python.org/3/library/dataclasses.html) [^9] [^10]
-* [`typing.NewType`](https://docs.python.org/3/library/typing.html#newtype) for primitive types [^11]
+* [`typing.NewType`](https://docs.python.org/3/library/typing.html#newtype), over primitive types, containers or dataclasses [^11]
 * [`typing.Any`](https://docs.python.org/3/library/typing.html#the-any-type) [^12]
 * [`typing.Literal`](https://docs.python.org/3/library/typing.html#typing.Literal) [^13]
 * [`typing.Generic`](https://docs.python.org/3/library/typing.html#user-defined-generic-types) [^14]

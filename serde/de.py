@@ -11,7 +11,7 @@ import dataclasses
 import functools
 import typing
 import jinja2
-from collections.abc import Callable, Sequence, Iterable
+from collections.abc import Callable, Sequence, Iterable, Mapping
 
 from beartype import beartype, BeartypeConf
 from beartype.door import is_bearable
@@ -29,6 +29,7 @@ from .compat import (
     UserError,
     find_generic_arg,
     get_args,
+    get_dataclass_type,
     get_generic_arg,
     get_origin,
     get_type_var_names,
@@ -53,6 +54,7 @@ from .compat import (
     is_literal,
     is_none,
     is_opt,
+    is_ordered_dict,
     is_primitive,
     is_primitive_subclass,
     is_set,
@@ -61,6 +63,8 @@ from .compat import (
     is_union,
     is_variable_tuple,
     is_pep695_type_alias,
+    is_new_type_container,
+    unwrap_type_alias,
     iter_literals,
     iter_types,
     iter_unions,
@@ -230,7 +234,7 @@ def _make_deserialize(
 # The `deserialize` function can call itself recursively when it needs to generate code for
 # unmarked dataclasses. To avoid infinite recursion, this array remembers types for which code is
 # currently being generated.
-GENERATION_STACK = []
+GENERATION_STACK: list[type[Any]] = []
 
 
 @dataclass_transform()
@@ -337,13 +341,14 @@ def deserialize(
         g["class_deserializers"] = class_deserializers
         g["BeartypeCallHintParamViolation"] = BeartypeCallHintParamViolation
         g["is_bearable"] = is_bearable
+        g["_Mapping"] = Mapping
         if deserializer:
             g["serde_legacy_custom_class_deserializer"] = functools.partial(
                 serde_legacy_custom_class_deserializer, custom=deserializer
             )
 
         # Collect types used in the generated code.
-        for typ in iter_types(cls):
+        for typ in iter_types(cls, skip_metadata_key="serde_deserializer"):
             # When we encounter a dataclass not marked with deserialize, then also generate
             # deserialize functions for it.
             if is_dataclass_without_de(typ) and typ is not cls:
@@ -363,7 +368,7 @@ def deserialize(
                 g[typename(typ)] = typ
 
         # render all union functions
-        for union in iter_unions(cls):
+        for union in iter_unions(cls, skip_metadata_key="serde_deserializer"):
             union_args = type_args(union)
             add_func(
                 scope,
@@ -373,7 +378,7 @@ def deserialize(
             )
 
         # render literal functions
-        for literal in iter_literals(cls):
+        for literal in iter_literals(cls, skip_metadata_key="serde_deserializer"):
             literal_args = type_args(literal)
             add_func(
                 scope, literal_func_name(literal_args), render_literal_func(cls, literal_args), g
@@ -531,6 +536,10 @@ def _from_obj_collection(
     if is_dict(c):
         if is_bare_dict(c):
             return o
+        if is_ordered_dict(c):
+            return collections.OrderedDict(
+                (thisfunc(type_args(c)[0], k), thisfunc(type_args(c)[1], v)) for k, v in o.items()
+            )
         if is_default_dict(c):
             f = DeField(c, "")
             v = f.value_field()
@@ -562,9 +571,11 @@ def from_obj(
     res: Any
 
     # A PEP 695 type alias (``type T = Foo | Bar``) is a TypeAliasType, not the
-    # aliased type itself, so unwrap it to recognize e.g. a union.
-    if is_pep695_type_alias(c):
-        c = c.__value__  # type: ignore[attr-defined]
+    # aliased type itself, so unwrap it to recognize e.g. a union. A NewType over a
+    # non-primitive type (``NewType("Items", list[Item])``) is unwrapped to its supertype
+    # in the same way. Loop, because an alias or a NewType can wrap another one.
+    while is_pep695_type_alias(c) or is_new_type_container(c):
+        c = unwrap_type_alias(c)
 
     # It is possible that the parser already generates the correct data type requested
     # by the caller. Hence, it should be checked early to avoid doing anymore work.
@@ -878,12 +889,12 @@ class DeField(Field[T]):
             return f"{self.datavar}[{self.index}]"
         optional = is_union(self.type) and type(None) in get_args(self.type)
         if self.alias:
-            # A field may be populated from any of its aliases (or its own name),
+            # A field may be populated from any of its aliases (or its converted name),
             # so read it through ``_get_by_aliases`` regardless of the field type.
             # This keeps ``alias`` working for containers, datetimes, nested
             # dataclasses etc. - not just the leaf renderers (primitive/enum/
             # Optional) that used to special-case it.
-            names = ", ".join(f'"{name}"' for name in [self.name, *self.alias])
+            names = ", ".join(f'"{name}"' for name in [self.conv_name(), *self.alias])
             raise_error = "False" if optional else "True"
             return f"_get_by_aliases({self.datavar}, [{names}], raise_error={raise_error})"
         elif optional:
@@ -975,11 +986,11 @@ class Renderer:
         elif arg.deserializer and arg.deserializer.inner is not default_deserializer:
             res = self.custom_field_deserializer(arg)
         elif is_generic(arg.type):
-            arg.type_args = list(get_args(arg.type))
             origin = get_origin(arg.type)
             assert origin
-            arg.type = origin
-            res = self.render(arg)
+            return self.render(
+                dataclasses.replace(arg, type=origin, type_args=list(get_args(arg.type)))
+            )
         elif is_dataclass(arg.type):
             res = self.dataclass(arg)
         elif is_opt(arg.type):
@@ -1025,8 +1036,8 @@ class Renderer:
             res = "None"
         elif is_any(arg.type) or is_ellipsis(arg.type):
             res = arg.data
-        elif is_pep695_type_alias(arg.type):
-            res = self.render(dataclasses.replace(arg, type=arg.type.__value__))
+        elif is_pep695_type_alias(arg.type) or is_new_type_container(arg.type):
+            res = self.render(dataclasses.replace(arg, type=unwrap_type_alias(arg.type)))
         elif is_primitive(arg.type):
             # For subclasses for primitives e.g. class FooStr(str), coercing is always enabled
             res = self.primitive(arg, not is_primitive_subclass(arg.type))
@@ -1118,10 +1129,12 @@ class Renderer:
             exists = f"{arg.data} is not None"
         elif arg.flatten:
             # Check nullabilities of all nested fields.
+            inner_cls = get_dataclass_type(inner.type)
+            assert inner_cls is not None
             exists = " and ".join(
                 [
                     f'{arg.datavar}.get("{f.name}") is not None'
-                    for f in dataclasses.fields(inner.type)
+                    for f in dataclasses.fields(inner_cls)
                 ]
             )
         else:
@@ -1198,6 +1211,13 @@ class Renderer:
         """
         if is_bare_dict(arg.type):
             return arg.data
+        elif is_ordered_dict(arg.type):
+            k = arg.key_field()
+            v = arg.value_field()
+            return (
+                f"collections.OrderedDict(({self.dict_key(k)}, {self.render(v)}) "
+                f"for k, v in {arg.data}.items())"
+            )
         elif is_default_dict(arg.type):
             k = arg.key_field()
             v = arg.value_field()
@@ -1302,15 +1322,17 @@ class Renderer:
         """
 
         def get_aliased_fields(arg: Field[Any]) -> Iterator[str]:
-            return (f'"{s}"' for s in [arg.name, *arg.alias])
+            return (f'"{s}"' for s in [arg.conv_name(), *arg.alias])
 
         if arg.flatten:
             # When a field has the `flatten` attribute, iterate over its dataclass fields.
             # This ensures that the code checks keys in the data while considering aliases.
             # An optional flattened field holds the dataclass in its type argument.
             inner = arg[0] if is_opt(arg.type) else arg
+            inner_cls = get_dataclass_type(inner.type)
+            assert inner_cls is not None
             flattened = []
-            for subarg in defields(inner.type):
+            for subarg in defields(inner_cls):
                 if subarg.alias:
                     aliases = get_aliased_fields(subarg)
                     flattened.append(f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])")
@@ -1409,6 +1431,11 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
              variable_type_args=None, reuse_instances=None, deserialize_numbers=None):
   if reuse_instances is None:
     reuse_instances = {{serde_scope.reuse_instances_default}}
+
+  if data.__class__ is not dict and not isinstance(data, _Mapping):
+    raise SerdeError(
+      "Can not deserialize " + typename(type(data)) + " into {{class_name}}, expected a mapping"
+    )
 
   {% if deny_unknown_fields and not has_flatten_dict %}
   known_fields = {{ known_fields }}
@@ -1603,16 +1630,10 @@ def _collect_flattened_dataclass_child_scopes(fields: list[DeField[Any]]) -> dic
         if not f.flatten or is_flatten_dict(f.type) or f.name is None:
             continue
 
-        child_cls: type[Any] | None = None
-        if isinstance(f.type, type) and is_dataclass(f.type):
-            child_cls = cast(type[Any], f.type)
-        elif is_opt(f.type):
+        child_cls = get_dataclass_type(f.type)
+        if child_cls is None and is_opt(f.type):
             child_cls = next(
-                (
-                    cast(type[Any], arg)
-                    for arg in get_args(f.type)
-                    if isinstance(arg, type) and is_dataclass(arg)
-                ),
+                (cls for arg in get_args(f.type) if (cls := get_dataclass_type(arg)) is not None),
                 None,
             )
 

@@ -30,6 +30,7 @@ from .compat import (
     SerdeError,
     SerdeSkip,
     T,
+    get_dataclass_type,
     get_origin,
     is_any,
     is_bare_counter,
@@ -60,6 +61,9 @@ from .compat import (
     is_union,
     is_variable_tuple,
     is_pep695_type_alias,
+    get_pep695_type_alias_value,
+    is_new_type_container,
+    unwrap_type_alias,
     iter_types,
     iter_unions,
     type_args,
@@ -193,7 +197,7 @@ def _make_serialize(
 # The `serialize` function can call itself recursively when it needs to generate code for
 # unmarked dataclasses. To avoid infinite recursion, this array remembers types for which code is
 # currently being generated.
-GENERATION_STACK = []
+GENERATION_STACK: list[type[Any]] = []
 
 
 @dataclass_transform()
@@ -292,7 +296,7 @@ def serialize(
             )
 
         # Collect types used in the generated code.
-        for typ in iter_types(cls):
+        for typ in iter_types(cls, skip_metadata_key="serde_serializer"):
             # When we encounter a dataclass not marked with serialize, then also generate serialize
             # functions for it.
             if is_dataclass_without_se(typ) and typ is not cls:
@@ -302,10 +306,15 @@ def serialize(
 
             if is_primitive(typ) and not is_enum(typ):
                 continue
-            g[typename(typ)] = typ
+            if is_generic(typ):
+                # Store the origin class (not the generic alias) so generated code referencing
+                # typename(typ) resolves to the class itself rather than a subscripted alias.
+                g[typename(typ)] = get_origin(typ)
+            else:
+                g[typename(typ)] = typ
 
         # render all union functions
-        for union in iter_unions(cls):
+        for union in iter_unions(cls, skip_metadata_key="serde_serializer"):
             union_args = list(type_args(union))
             union_key = union_func_name(UNION_SE_PREFIX, union_args)
             add_func(scope, union_key, render_union_func(cls, union_args, tagging), g)
@@ -421,7 +430,7 @@ def to_obj(
         # A PEP 695 type alias (``type T = Foo | Bar``) is a TypeAliasType, not
         # the aliased type itself, so unwrap it to recognize e.g. a union.
         if c is not None and is_pep695_type_alias(c):
-            c = c.__value__
+            c = get_pep695_type_alias_value(c)
 
         # If a class in the argument is a non-dataclass class e.g. Union[Foo, Bar],
         # pyserde generates a wrapper (de)serializable dataclass on the fly,
@@ -646,9 +655,10 @@ def add_field_serializers_to_scope(
             g[f.serializer.name] = f.serializer
         if f.flatten:
             inner = f[0] if is_opt(f.type) else f
-            if is_dataclass(inner.type):
+            inner_cls = get_dataclass_type(inner.type)
+            if inner_cls is not None:
                 add_field_serializers_to_scope(
-                    sefields(inner.type, serialize_class_var), g, serialize_class_var
+                    sefields(inner_cls, serialize_class_var), g, serialize_class_var
                 )
 
 
@@ -676,6 +686,10 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
         res[__k] = __v
   {% elif f.skip_if -%}
   if not {{f.skip_if.name}}(subres):
+    {{lvalue(f)}} = subres
+  {% elif is_flatten_opt(f) -%}
+  # A flattened field that is None adds no keys, and missing keys deserialize to None
+  if {{f.varname}} is not None:
     {{lvalue(f)}} = subres
   {% else -%}
   if skip_none:
@@ -842,7 +856,23 @@ def render_to_dict(
             type_check=type_check,
             lvalue=lrenderer.render,
             rvalue=renderer.render,
+            is_flatten_opt=_is_flatten_opt,
         )
+
+
+def _is_flatten_opt(arg: SeField[Any]) -> bool:
+    """
+    Test if the field is a flattened Optional[dataclass] of the class being serialized.
+    """
+    return (
+        # The parent of a field of the class itself is "obj", which has no parent
+        arg.parent is not None
+        and getattr(arg.parent, "parent", None) is None
+        and bool(arg.flatten)
+        and is_opt(arg.type)
+        and not is_bare_opt(arg.type)
+        and get_dataclass_type(arg[0].type) is not None
+    )
 
 
 def render_union_func(
@@ -879,15 +909,16 @@ class LRenderer:
         """
         Render lvalue
         """
-        if is_dataclass(arg.type) and arg.flatten:
-            return self.flatten(arg)
-        elif is_opt(arg.type) and arg.flatten:
-            inner = arg[0]
-            if is_dataclass(inner.type):
-                return self.flatten(inner)
-        elif is_flatten_dict(arg.type) and arg.flatten:
-            # Special marker for flatten dict - handled by template
-            return "__FLATTEN_DICT__"
+        if arg.flatten:
+            if get_dataclass_type(arg.type) is not None:
+                return self.flatten(arg)
+            elif is_opt(arg.type):
+                inner = arg[0]
+                if get_dataclass_type(inner.type) is not None:
+                    return self.flatten(inner)
+            elif is_flatten_dict(arg.type):
+                # Special marker for flatten dict - handled by template
+                return "__FLATTEN_DICT__"
 
         return f'res["{arg.conv_name(self.case)}"]'
 
@@ -895,8 +926,10 @@ class LRenderer:
         """
         Render field with flatten attribute.
         """
+        cls = get_dataclass_type(arg.type)
+        assert cls is not None
         flattened = []
-        for f in sefields(arg.type, self.serialize_class_var):
+        for f in sefields(cls, self.serialize_class_var):
             flattened.append(self.render(f))
         return ", ".join(flattened)
 
@@ -937,6 +970,8 @@ class Renderer:
             res = self.custom_field_serializer(arg)
         elif is_dataclass(arg.type):
             res = self.dataclass(arg)
+        elif self.func == TO_DICT and _is_flatten_opt(arg):
+            res = f"({self.opt(arg)}) if {arg.varname} is not None else None"
         elif is_opt(arg.type):
             res = self.opt(arg)
         elif is_list(arg.type):
@@ -984,15 +1019,14 @@ class Renderer:
         elif is_generic(arg.type):
             origin = get_origin(arg.type)
             assert origin
-            arg.type = origin
-            res = self.render(arg)
+            return self.render(dataclasses.replace(arg, type=origin))
         elif is_literal(arg.type):
             res = self.literal(arg)
         elif is_class_var(arg.type):
             arg.type = type_args(arg.type)[0]
             res = self.render(arg)
-        elif is_pep695_type_alias(arg.type):
-            res = self.render(dataclasses.replace(arg, type=arg.type.__value__))
+        elif is_pep695_type_alias(arg.type) or is_new_type_container(arg.type):
+            res = self.render(dataclasses.replace(arg, type=unwrap_type_alias(arg.type)))
         else:
             raise SerdeError(f"Unsupported type: {typename(arg.type)}")
 

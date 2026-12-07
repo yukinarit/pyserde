@@ -4,8 +4,17 @@ from datetime import datetime
 from typing import Any, Generic, NewType, Optional, TypeVar, Union, Literal
 from collections.abc import Sequence, MutableSequence
 
-from serde import serde, field, is_serializable, is_deserializable, SerdeError
+from serde import (
+    serde,
+    field,
+    from_dict,
+    is_serializable,
+    is_deserializable,
+    SerdeError,
+    to_dict,
+)
 from serde.compat import (
+    get_dataclass_type,
     get_generic_arg,
     is_dict,
     is_generic,
@@ -15,7 +24,9 @@ from serde.compat import (
     is_primitive,
     is_set,
     is_tuple,
+    is_new_type_container,
     is_union,
+    iter_literals,
     iter_types,
     iter_unions,
     type_args,
@@ -141,6 +152,26 @@ def test_iter_unions() -> None:
     assert {Union[int, str], Union[float, int], Union[bool, str], Union[float, int]} == set(
         iter_unions(A)
     )
+
+
+def test_iter_new_type_container() -> None:
+    @dataclass
+    class Item:
+        a: int
+
+    Items: Any = NewType("Items", list[Item])
+    Choice: Any = NewType("Choice", dict[str, Union[int, str]])
+    Kind: Any = NewType("Kind", list[Literal["a", "b"]])
+    NItem: Any = NewType("NItem", Item)
+
+    assert is_new_type_container(Items)
+    assert is_new_type_container(NItem)
+    assert not is_new_type_container(NewType("UserId", int))
+
+    assert {list, Item, int} == set(iter_types(Items))
+    assert {Item, int} == set(iter_types(NItem))
+    assert [Union[int, str]] == list(iter_unions(Choice))
+    assert [Literal["a", "b"]] == list(iter_literals(Kind))
 
 
 def test_type_args() -> None:
@@ -323,3 +354,132 @@ def test_annotated_alias_walkers() -> None:
     assert set(iter_types(Item)) == {Item, Union, Child, int, literal}
     assert iter_unions(Item) == [union]
     assert iter_literals(Item) == [literal]
+def test_get_dataclass_type() -> None:
+    @dataclass
+    class Plain:
+        a: int
+
+    class NonDc(Generic[T]):
+        pass
+
+    assert get_dataclass_type(Plain) is Plain
+    assert get_dataclass_type(Pri) is Pri
+    assert get_dataclass_type(GenericFoo) is GenericFoo
+    assert get_dataclass_type(GenericFoo[int]) is GenericFoo
+    assert get_dataclass_type(GenericFoo[list[int]]) is GenericFoo
+    assert get_dataclass_type(NonDc) is None
+    assert get_dataclass_type(NonDc[int]) is None
+    assert get_dataclass_type(list[int]) is None
+    assert get_dataclass_type(dict[str, int]) is None
+    assert get_dataclass_type(Optional[GenericFoo[int]]) is None
+    assert get_dataclass_type(int) is None
+    assert get_dataclass_type(None) is None
+    assert is_opt_dataclass(Optional[GenericFoo[int]])
+    assert not is_opt_dataclass(Optional[NonDc[int]])
+
+
+@dataclass
+class RecursiveTree(Generic[T]):
+    val: T
+    tag: Union[int, str]
+    kind: Literal["node", "leaf"]
+    kids: list["RecursiveTree[T]"] = field(default_factory=list)
+
+
+serde(RecursiveTree)
+
+
+@dataclass
+class RecursiveOpt(Generic[T]):
+    val: T
+    nxt: Optional["RecursiveOpt[T]"] = None
+
+
+serde(RecursiveOpt)
+
+
+def test_iter_recursive_generic_dataclass() -> None:
+    assert {RecursiveTree, list, Union, int, str} <= set(iter_types(RecursiveTree))
+    assert RecursiveTree in iter_types(RecursiveTree[int])
+    assert Union[int, str] in iter_unions(RecursiveTree)
+    assert Union[int, str] in iter_unions(RecursiveTree[int])
+    assert iter_literals(RecursiveTree) == [Literal["node", "leaf"]]
+    assert iter_literals(RecursiveTree[int]) == [Literal["node", "leaf"]]
+
+    assert {RecursiveOpt, Optional} <= set(iter_types(RecursiveOpt))
+    assert RecursiveOpt in iter_types(RecursiveOpt[int])
+    assert Optional[RecursiveOpt[T]] in iter_unions(RecursiveOpt)  # type: ignore
+    assert iter_literals(RecursiveOpt) == []
+
+    tree = RecursiveTree[int](
+        val=1,
+        tag="root",
+        kind="node",
+        kids=[RecursiveTree[int](val=2, tag=3, kind="leaf")],
+    )
+    assert from_dict(RecursiveTree[int], to_dict(tree)) == tree
+
+    opt = RecursiveOpt[int](val=1, nxt=RecursiveOpt[int](val=2, nxt=None))
+    assert from_dict(RecursiveOpt[int], to_dict(opt)) == opt
+
+
+def test_iter_literals_generic_dataclass() -> None:
+    @dataclass
+    class Lit(Generic[T]):
+        v: T
+        kind: Literal["a", "b"]
+
+    @dataclass
+    class Wrapper:
+        lit: Lit[int]
+
+    assert iter_literals(Wrapper) == [Literal["a", "b"]]
+    assert iter_literals(Lit[int]) == [Literal["a", "b"]]
+
+
+def test_generic_dataclass_custom_field_callbacks() -> None:
+    @dataclass
+    class Opaque(Generic[T]):
+        raw: complex
+
+    @serde
+    class Wrapper:
+        item: Opaque[int] = field(
+            serializer=lambda v: str(v.raw),
+            deserializer=lambda s: Opaque(raw=complex(s)),
+        )
+
+    assert complex not in iter_types(Wrapper, skip_metadata_key="serde_serializer")
+    assert complex not in iter_types(Wrapper, skip_metadata_key="serde_deserializer")
+
+    w = Wrapper(item=Opaque(raw=2j))
+    assert to_dict(w) == {"item": "2j"}
+    assert from_dict(Wrapper, {"item": "2j"}) == w
+
+
+def test_iter_unions_optional_generic_no_duplicate_traversal() -> None:
+    import types
+
+    @dataclass
+    class Leaf(Generic[T]):
+        val: Union[int, str]
+        kind: Literal["x", "y"]
+
+    prev: Any = Leaf
+    for idx in range(10):
+        inner = prev[T]
+        layer_cls: Any = dataclass(
+            types.new_class(
+                f"OptLayer{idx}",
+                (Generic[T],),  # type: ignore
+                exec_body=lambda ns, ann=Optional[inner]: ns.update(
+                    {"__annotations__": {"nxt": ann}}
+                ),
+            )
+        )
+        prev = layer_cls
+
+    unions = iter_unions(prev)
+    assert len(unions) == 11
+    assert unions[-1] == Union[int, str]
+    assert iter_literals(prev) == [Literal["x", "y"]]
