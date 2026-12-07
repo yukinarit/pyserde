@@ -103,6 +103,7 @@ include = [
   "serde/json.py",
   "serde/se.py",
   "serde/de.py",
+  "serde/numpy.py",
   "serde/msgpack.py",
   "serde/toml.py",
   "serde/yaml.py",
@@ -118,7 +119,6 @@ include = [
   "tests/data.py",
 ]
 exclude = [
-  "serde/numpy.py",
   "serde/__init__.py",
   "examples/type_numpy_jaxtyping.py"
 ]
@@ -135,7 +135,6 @@ ignore_missing_imports = true
 # PEP 747 TypeForm. Can be dropped once mypy enables it by default.
 enable_incomplete_feature = ["TypeForm"]
 exclude = [
-  "serde/numpy.py",
   "examples/alias.py",
   "examples/generics_pep695.py",
   "examples/custom_class_serializer.py",
