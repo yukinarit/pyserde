@@ -16,6 +16,7 @@ import click
 import data
 import dataclasses_class as dc
 import pyserde_class as ps  # noqa: F401
+import pyserde_dc_class as pdc  # noqa: F401
 import pyserde_nt_class as pn  # noqa: F401
 import raw  # noqa: F401
 
@@ -121,7 +122,7 @@ def autorange(timer: timeit.Timer) -> int:
         number *= 10
 
 
-runners_base = ("raw", "dc", "ps", "pn")
+runners_base = ("raw", "dc", "ps", "pn", "pdc")
 
 runners_extra = ("da", "mc", "ms", "at", "ca", "pd")
 

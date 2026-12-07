@@ -32,6 +32,9 @@ RUNNERS = {
     "dataclass": "`dataclasses.asdict` / `astuple` from the standard library.",
     "pyserde": "pyserde with `@serde` classes. It uses orjson for JSON.",
     "pyserde-nt": "pyserde with `@serde(type_check=disabled)`. It uses orjson for JSON.",
+    "pyserde-dataclass": (
+        "pyserde with plain `@dataclass` classes, without `@serde`. It uses orjson for JSON."
+    ),
 }
 
 # Operations per second: {"se-primitive": {"pyserde": 480000.0, ...}, ...}
