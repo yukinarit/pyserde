@@ -354,6 +354,8 @@ def test_annotated_alias_walkers() -> None:
     assert set(iter_types(Item)) == {Item, Union, Child, int, literal}
     assert iter_unions(Item) == [union]
     assert iter_literals(Item) == [literal]
+
+
 def test_get_dataclass_type() -> None:
     @dataclass
     class Plain:
