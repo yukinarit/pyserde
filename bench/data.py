@@ -44,7 +44,7 @@ SHAPES: dict[str, tuple[str, str]] = {
         "Classes in classes, 3 levels: a root with 2 branches, each with 6 leaves.",
         "Root",
     ),
-    "list_of_classes": ("A class with a list of 50 `primitive` objects.", "PrimitiveList"),
+    "list-of-classes": ("A class with a list of 50 `primitive` objects.", "PrimitiveList"),
     "generic": ("`Page[Item]`: a `Generic[T]` class with a list of 20 items.", "ItemPage"),
     "realworld": (
         "A customer with an address and 20 orders of 3 items each. It mixes nested "
@@ -154,7 +154,7 @@ _BUILDERS: dict[str, Callable[[Any], Any]] = {
         days=[date(2024, 1, 1) + timedelta(days=i) for i in range(10)],
     ),
     "nested": lambda ns: ns.Root(id=1, left=_branch(ns, "left"), right=_branch(ns, "right")),
-    "list_of_classes": lambda ns: ns.PrimitiveList(items=[_primitive(ns) for _ in range(50)]),
+    "list-of-classes": lambda ns: ns.PrimitiveList(items=[_primitive(ns) for _ in range(50)]),
     "generic": lambda ns: ns.ItemPage(
         items=[_item(ns, 0, j) for j in range(20)], total=20, next_cursor="cursor-1"
     ),

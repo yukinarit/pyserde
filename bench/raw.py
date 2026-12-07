@@ -344,7 +344,7 @@ FUNCS = {
     "enum": (enums_dict, enums_tuple, enums_from),
     "datetime": (times_dict, times_tuple, times_from),
     "nested": (root_dict, root_tuple, root_from),
-    "list_of_classes": (primitive_list_dict, primitive_list_tuple, primitive_list_from),
+    "list-of-classes": (primitive_list_dict, primitive_list_tuple, primitive_list_from),
     "generic": (page_dict, page_tuple, page_from),
     "realworld": (customer_dict, customer_tuple, customer_from),
 }

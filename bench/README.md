@@ -24,7 +24,7 @@ tests one kind of type:
 | `enum` | `Enum` fields, in a list and a dict too |
 | `datetime` | `datetime` and `date` fields, and lists of them |
 | `nested` | classes in classes, 3 levels |
-| `list_of_classes` | a list of 50 objects |
+| `list-of-classes` | a list of 50 objects |
 | `generic` | `Page[Item]`, a `Generic[T]` class |
 | `realworld` | a customer with 20 orders: all of the above together |
 
