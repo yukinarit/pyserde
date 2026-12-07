@@ -365,7 +365,7 @@ def test_iter_recursive_generic_dataclass() -> None:
 
     assert {RecursiveOpt, Optional} <= set(iter_types(RecursiveOpt))
     assert RecursiveOpt in iter_types(RecursiveOpt[int])
-    assert Optional[RecursiveOpt[T]] in iter_unions(RecursiveOpt)
+    assert Optional[RecursiveOpt[T]] in iter_unions(RecursiveOpt)  # type: ignore
     assert iter_literals(RecursiveOpt) == []
 
     tree = RecursiveTree[int](
@@ -428,7 +428,7 @@ def test_iter_unions_optional_generic_no_duplicate_traversal() -> None:
         layer_cls: Any = dataclass(
             types.new_class(
                 f"OptLayer{idx}",
-                (Generic[T],),
+                (Generic[T],),  # type: ignore
                 exec_body=lambda ns, ann=Optional[inner]: ns.update(
                     {"__annotations__": {"nxt": ann}}
                 ),
