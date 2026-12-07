@@ -142,6 +142,30 @@ def test_flatten_optional_none(se: Any, de: Any) -> None:
     assert de(Foo, se(f)) == f
 
 
+@pytest.mark.parametrize(
+    "se,de",
+    [(to_dict, from_dict), (to_json, from_json), (to_msgpack, from_msgpack), (to_yaml, from_yaml)],
+)
+def test_flatten_optional_with_none_field(se: Any, de: Any) -> None:
+    @serde
+    class Bar:
+        c: Optional[int]
+        d: int
+
+    @serde
+    class Foo:
+        a: int
+        bar: Optional[Bar] = field(default=None, flatten=True)
+
+    # A None field of the flattened dataclass must not turn the whole dataclass into None
+    f = Foo(a=1, bar=Bar(c=None, d=2))
+    assert de(Foo, se(f)) == f
+    f = Foo(a=1, bar=Bar(c=3, d=2))
+    assert de(Foo, se(f)) == f
+    f = Foo(a=1)
+    assert de(Foo, se(f)) == f
+
+
 @pytest.mark.parametrize("se,de", all_formats)
 def test_flatten_not_supported(se: Any, de: Any) -> None:
     @serde

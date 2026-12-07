@@ -1129,10 +1129,11 @@ class Renderer:
         if arg.iterbased or isinstance(arg, InnerField):
             exists = f"{arg.data} is not None"
         elif arg.flatten:
-            # Check nullabilities of all nested fields.
+            # The nested dataclass exists when any of its fields has a value: a field that is None
+            # (e.g. Optional[int]) must not turn the whole dataclass into None.
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
-            exists = " and ".join(
+            exists = " or ".join(
                 [
                     f'{arg.datavar}.get("{f.name}") is not None'
                     for f in dataclasses.fields(inner_cls)
