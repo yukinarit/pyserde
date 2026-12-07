@@ -62,7 +62,6 @@ from .compat import (
     is_union,
     is_variable_tuple,
     is_pep695_type_alias,
-    get_pep695_type_alias_value,
     is_new_type_container,
     unwrap_type_alias,
     iter_literals,
@@ -571,9 +570,11 @@ def from_obj(
     res: Any
 
     # A PEP 695 type alias (``type T = Foo | Bar``) is a TypeAliasType, not the
-    # aliased type itself, so unwrap it to recognize e.g. a union.
-    if is_pep695_type_alias(c):
-        c = get_pep695_type_alias_value(c)
+    # aliased type itself, so unwrap it to recognize e.g. a union. A NewType over a
+    # non-primitive type (``NewType("Items", list[Item])``) is unwrapped to its supertype
+    # in the same way. Loop, because an alias or a NewType can wrap another one.
+    while is_pep695_type_alias(c) or is_new_type_container(c):
+        c = unwrap_type_alias(c)
 
     # It is possible that the parser already generates the correct data type requested
     # by the caller. Hence, it should be checked early to avoid doing anymore work.
