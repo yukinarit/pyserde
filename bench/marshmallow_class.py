@@ -3,7 +3,8 @@ marshmallow with schemas for the dataclasses of dataclasses_class.py, and `json`
 for JSON. marshmallow has no `Union` or generic field, so `Union` values use `Raw`
 (not checked), and `Page[Item]` is a plain schema with a nested `Item`. A `Union` of
 classes needs a field that marshmallow does not have, so "class-union" is not run.
-`set`, `frozenset`, `deque` and `Path` use the small fields below.
+`set`, `frozenset`, `deque` and `Path` use the small fields below. `Literal` is a
+`Str` or `Int` with a `OneOf` validator.
 """
 
 import json
@@ -16,7 +17,7 @@ import data
 import marshmallow as ms
 from data import Status
 from dataclasses_class import OBJECTS, ns
-from marshmallow import fields
+from marshmallow import fields, validate
 from runner import Runner
 
 
@@ -161,6 +162,16 @@ SCHEMAS: dict[str, ms.Schema] = {
         path=PathField(),
         ids=fields.List(fields.UUID()),
         prices=fields.List(fields.Decimal(as_string=True)),
+    ),
+    "literal": schema(
+        ns.Literals,
+        level=fields.Str(validate=validate.OneOf(data.LEVELS)),
+        code=fields.Int(validate=validate.OneOf(data.CODES)),
+        levels=fields.List(fields.Str(validate=validate.OneOf(data.LEVELS))),
+        codes=fields.List(fields.Int(validate=validate.OneOf(data.CODES))),
+        by_name=fields.Dict(
+            keys=fields.Str(), values=fields.Str(validate=validate.OneOf(data.LEVELS))
+        ),
     ),
 }
 
