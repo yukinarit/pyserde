@@ -1436,6 +1436,39 @@ def test_defaultdict_invalid_value_type() -> None:
         serde.json.from_json(defaultdict, '{"k":[1,2]}')
 
 
+def test_ordereddict() -> None:
+    @serde.serde
+    class Foo:
+        v: OrderedDict[str, list[int]]
+
+    f = Foo(OrderedDict([("z", [1]), ("a", [2, 3])]))
+    assert '{"v":{"z":[1],"a":[2,3]}}' == serde.json.to_json(f)
+    ff = serde.json.from_json(Foo, '{"v":{"z":[1],"a":[2,3]}}')
+    assert f == ff
+    assert isinstance(ff.v, OrderedDict)
+    assert list(ff.v) == ["z", "a"]
+    assert isinstance(serde.from_dict(Foo, serde.to_dict(f)).v, OrderedDict)
+    assert isinstance(serde.from_tuple(Foo, serde.to_tuple(f)).v, OrderedDict)
+
+    od = serde.json.from_json(OrderedDict[str, list[int]], '{"z":[1],"a":[2,3]}')
+    assert isinstance(od, OrderedDict)
+    assert list(od) == ["z", "a"]
+
+
+def test_ordereddict_in_container() -> None:
+    @serde.serde
+    class Foo:
+        v: Optional[OrderedDict[int, str]]
+        w: list[OrderedDict[str, int]]
+
+    f = Foo(OrderedDict([(2, "b"), (1, "a")]), [OrderedDict(x=1)])
+    ff = serde.json.from_json(Foo, serde.json.to_json(f))
+    assert f == ff
+    assert isinstance(ff.v, OrderedDict)
+    assert list(ff.v) == [2, 1]
+    assert isinstance(ff.w[0], OrderedDict)
+
+
 def test_class_var() -> None:
     @serde.serde
     class Disabled:

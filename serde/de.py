@@ -53,6 +53,7 @@ from .compat import (
     is_literal,
     is_none,
     is_opt,
+    is_ordered_dict,
     is_primitive,
     is_primitive_subclass,
     is_set,
@@ -535,6 +536,10 @@ def _from_obj_collection(
     if is_dict(c):
         if is_bare_dict(c):
             return o
+        if is_ordered_dict(c):
+            return collections.OrderedDict(
+                (thisfunc(type_args(c)[0], k), thisfunc(type_args(c)[1], v)) for k, v in o.items()
+            )
         if is_default_dict(c):
             f = DeField(c, "")
             v = f.value_field()
@@ -1196,6 +1201,13 @@ class Renderer:
         """
         if is_bare_dict(arg.type):
             return arg.data
+        elif is_ordered_dict(arg.type):
+            k = arg.key_field()
+            v = arg.value_field()
+            return (
+                f"collections.OrderedDict(({self.dict_key(k)}, {self.render(v)}) "
+                f"for k, v in {arg.data}.items())"
+            )
         elif is_default_dict(arg.type):
             k = arg.key_field()
             v = arg.value_field()
