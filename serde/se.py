@@ -88,6 +88,7 @@ from .core import (
     strict,
     fields,
     is_instance,
+    is_plain_class,
     logger,
     union_func_name,
     GLOBAL_CLASS_SERIALIZER,
@@ -775,7 +776,11 @@ def {{func}}(obj, reuse_instances, convert_sets, skip_none=False):
   union_args = serde_scope.union_se_args['{{func}}']
 
   {% for t in union_args %}
+  {% if is_plain_class(t) -%}
+  if isinstance(obj, union_args[{{loop.index0}}]):
+  {%- else -%}
   if is_instance(obj, union_args[{{loop.index0}}]):
+  {%- endif %}
     {% if tagging.is_external() and is_taggable(t) %}
     return {"{{typename(t)}}": {{rvalue(arg(t))}}}
 
@@ -932,6 +937,7 @@ def render_union_func(
         union_name=union_name,
         tagging=tagging,
         is_taggable=Tagging.is_taggable,
+        is_plain_class=is_plain_class,
         arg=lambda x: SeField(x, "obj"),
         rvalue=renderer.render,
         typename=typename,
@@ -1223,10 +1229,9 @@ class Renderer:
 
     def union_func(self, arg: SeField[Any]) -> str:
         func_name = union_func_name(UNION_SE_PREFIX, list(type_args(arg.type)))
-        return (
-            f"serde_scope.funcs['{func_name}']({arg.varname}, "
-            "reuse_instances, convert_sets, skip_none)"
-        )
+        # The union function is defined in the same globals, so call it by name
+        # instead of looking it up in serde_scope.funcs for every value.
+        return f"{func_name}({arg.varname}, reuse_instances, convert_sets, skip_none)"
 
     def literal(self, arg: SeField[Any]) -> str:
         return f"{arg.varname}"
