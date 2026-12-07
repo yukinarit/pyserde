@@ -27,6 +27,9 @@ tests one kind of type:
 | `list-of-classes` | a list of 50 objects |
 | `generic` | `Page[Item]`, a `Generic[T]` class |
 | `realworld` | a customer with 20 orders: all of the above together |
+| `class-union` | `Union[Cat, Dog]` of classes, untagged, told apart by a `Literal` field |
+| `set-deque` | `set`, `frozenset` and `deque` |
+| `stdlib-types` | `UUID`, `Decimal` and `Path` |
 
 The classes are in `models.py`, defined once for all libraries: each `*_class.py`
 file makes them with its library's decorator or base class. The data is in `data.py`,

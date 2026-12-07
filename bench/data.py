@@ -7,9 +7,13 @@ with the classes in `ns` (see models.py), so every library gets the same data.
 
 import enum
 import json
+from collections import deque
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path, PurePath
 from typing import Any
+from uuid import UUID
 
 
 class Status(enum.Enum):
@@ -52,6 +56,17 @@ SHAPES: dict[str, tuple[str, str]] = {
         "`Union`.",
         "Customer",
     ),
+    "class-union": (
+        "`list[Union[Cat, Dog]]` (20) and a `Union[Cat, Dog]` field. A `Literal` "
+        "`kind` field tells the classes apart. The JSON is untagged.",
+        "Pets",
+    ),
+    "set-deque": ("`set[int]` (50), `frozenset[int]` (10) and `deque[str]` (20).", "SetDeque"),
+    "stdlib-types": (
+        "`UUID`, `Decimal` and `Path` fields, `list[UUID]` (10) and `list[Decimal]` "
+        "(10). JSON has them as strings.",
+        "StdlibTypes",
+    ),
 }
 
 
@@ -75,6 +90,12 @@ def _leaf(ns: Any, i: int) -> Any:
 
 def _branch(ns: Any, name: str) -> Any:
     return ns.Branch(name=name, leaf=_leaf(ns, 0), leaves=[_leaf(ns, i) for i in range(1, 6)])
+
+
+def _pet(ns: Any, i: int) -> Any:
+    if i % 2:
+        return ns.Dog(kind="dog", name=f"dog-{i}", good=i % 3 == 0)
+    return ns.Cat(kind="cat", name=f"cat-{i}", lives=i % 9)
 
 
 def _customer(ns: Any) -> Any:
@@ -159,6 +180,20 @@ _BUILDERS: dict[str, Callable[[Any], Any]] = {
         items=[_item(ns, 0, j) for j in range(20)], total=20, next_cursor="cursor-1"
     ),
     "realworld": _customer,
+    "class-union": lambda ns: ns.Pets(pets=[_pet(ns, i) for i in range(20)], favorite=_pet(ns, 1)),
+    # Small ints, so a set keeps them in order and the JSON order is always the same.
+    "set-deque": lambda ns: ns.SetDeque(
+        ids=set(range(50)),
+        tags=frozenset(range(100, 110)),
+        queue=deque(f"task-{i}" for i in range(20)),
+    ),
+    "stdlib-types": lambda ns: ns.StdlibTypes(
+        id=UUID(int=1),
+        price=Decimal("19.99"),
+        path=Path("/var/data/report.csv"),
+        ids=[UUID(int=i) for i in range(10)],
+        prices=[Decimal(f"{i}.25") for i in range(10)],
+    ),
 }
 
 
@@ -180,11 +215,18 @@ class _Dicts:
 
 
 def json_default(o: Any) -> Any:
-    """`default` for `json.dumps`: how JSON writes `datetime`, `date` and `Enum`."""
+    """
+    `default` for `json.dumps`: how JSON writes `datetime`, `date`, `Enum`, `UUID`,
+    `Decimal` and `Path` (strings), and `set`, `frozenset` and `deque` (lists).
+    """
     if isinstance(o, (datetime, date)):
         return o.isoformat()
     if isinstance(o, enum.Enum):
         return o.value
+    if isinstance(o, (UUID, Decimal, PurePath)):
+        return str(o)
+    if isinstance(o, (set, frozenset, deque)):
+        return list(o)
     raise TypeError(f"{type(o).__name__} is not JSON serializable")
 
 
@@ -193,11 +235,11 @@ def plain(o: Any) -> Any:
     Convert a value to the JSON shape (dicts, lists and primitives), to compare the
     results of different libraries. Objects become dicts of their attributes.
     """
-    if isinstance(o, (datetime, date, enum.Enum)):
+    if isinstance(o, (datetime, date, enum.Enum, UUID, Decimal, PurePath)):
         return json_default(o)
     if isinstance(o, dict):
         return {k: plain(v) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
+    if isinstance(o, (list, tuple, set, frozenset, deque)):
         return [plain(v) for v in o]
     if hasattr(o, "__dict__"):
         return {k: plain(v) for k, v in vars(o).items() if not k.startswith("_")}

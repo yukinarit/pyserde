@@ -8,10 +8,14 @@ for example `define(serde)` for pyserde or `define(base=(BaseModel,))` for pydan
 # No `from __future__ import annotations`: the libraries must see real types here,
 # because the classes are local to `define`.
 
+from collections import deque
 from collections.abc import Callable
 from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Generic, Optional, TypeVar, Union
+from typing import Any, Generic, Literal, Optional, TypeVar, Union
+from uuid import UUID
 
 from data import Status
 
@@ -22,12 +26,17 @@ def define(
     deco: Callable[[Any], Any] = lambda c: c,
     base: tuple[type, ...] = (),
     generic_subclass: bool = False,
+    untagged_deco: Optional[Callable[[Any], Any]] = None,
 ) -> SimpleNamespace:
     """
     Define the classes with `deco` and `base`. Each call makes new classes.
 
     `generic_subclass`: use `class ItemPage(Page[Item])` for the generic case, for
     libraries that need a subclass. Otherwise `ItemPage` is `Page[Item]`.
+
+    `untagged_deco`: the decorator for `Pets`, which has a `Union` of classes. Its
+    JSON has no tag around a `Cat` or a `Dog`: the `kind` field tells them apart.
+    pyserde needs `serde(tagging=Untagged)` for this. Default: `deco`.
     """
 
     @deco
@@ -137,6 +146,37 @@ def define(
         orders: list[Order]
         loyalty_points: int
 
+    @deco
+    class Cat(*base):
+        kind: Literal["cat"]
+        name: str
+        lives: int
+
+    @deco
+    class Dog(*base):
+        kind: Literal["dog"]
+        name: str
+        good: bool
+
+    @(untagged_deco or deco)
+    class Pets(*base):
+        pets: list[Union[Cat, Dog]]
+        favorite: Union[Cat, Dog]
+
+    @deco
+    class SetDeque(*base):
+        ids: set[int]
+        tags: frozenset[int]
+        queue: deque[str]
+
+    @deco
+    class StdlibTypes(*base):
+        id: UUID
+        price: Decimal
+        path: Path
+        ids: list[UUID]
+        prices: list[Decimal]
+
     item_page: Any = Page[Item]
     if generic_subclass:
 
@@ -163,4 +203,9 @@ def define(
         ItemPage=item_page,
         Order=Order,
         Customer=Customer,
+        Cat=Cat,
+        Dog=Dog,
+        Pets=Pets,
+        SetDeque=SetDeque,
+        StdlibTypes=StdlibTypes,
     )

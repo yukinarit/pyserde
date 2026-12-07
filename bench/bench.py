@@ -185,10 +185,12 @@ def same_data(expected: Any) -> Callable[[Any], None]:
 TESTCASES: dict[str, dict[str, Callable[[Any], None]]] = {
     "se": {s: same_json(data.JSON[s]) for s in data.SHAPES},
     "de": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
-    # Not "generic": pyserde's to_tuple returns dicts, not tuples, for objects in
-    # TypeVar fields, so it would time a wrong result.
+    # Not "generic" and "class-union": pyserde's to_tuple returns dicts, not tuples,
+    # for objects in TypeVar fields and in a Union, so it would time a wrong result.
     "astuple": {
-        s: same_data(dataclasses.astuple(dc.OBJECTS[s])) for s in data.SHAPES if s != "generic"
+        s: same_data(dataclasses.astuple(dc.OBJECTS[s]))
+        for s in data.SHAPES
+        if s not in ("generic", "class-union")
     },
     "asdict": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
 }
