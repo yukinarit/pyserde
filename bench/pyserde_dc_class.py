@@ -21,6 +21,10 @@ OBJECTS = {shape: data.build(shape, ns) for shape in data.SHAPES}
 
 
 def new(shape: str) -> Runner:
+    if shape == "class-union":
+        # Without a decorator, a union of classes uses the default tagging, so the
+        # JSON is not the untagged JSON of this shape.
+        return Runner("pyserde-dataclass", None, None, None, None)
     obj = OBJECTS[shape]
     return Runner(
         "pyserde-dataclass",

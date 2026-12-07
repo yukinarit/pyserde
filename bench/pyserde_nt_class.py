@@ -1,5 +1,6 @@
 """
-pyserde with `@serde(type_check=disabled)` classes.
+pyserde with `@serde(type_check=disabled)` classes. `Pets` is untagged too, like in
+pyserde_class.py.
 """
 
 from functools import partial
@@ -8,10 +9,12 @@ import data
 import models
 from runner import Runner
 
-from serde import disabled, serde, to_dict, to_tuple
+from serde import Untagged, disabled, serde, to_dict, to_tuple
 from serde.json import from_json, to_json
 
-ns = models.define(serde(type_check=disabled))
+ns = models.define(
+    serde(type_check=disabled), untagged_deco=serde(type_check=disabled, tagging=Untagged)
+)
 
 OBJECTS = {shape: data.build(shape, ns) for shape in data.SHAPES}
 

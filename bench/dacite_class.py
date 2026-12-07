@@ -3,9 +3,13 @@ dacite with the dataclasses of dataclasses_class.py, and `json` for JSON.
 """
 
 import json
+from collections import deque
 from datetime import date, datetime
+from decimal import Decimal
 from functools import partial
+from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import dacite
 import data
@@ -14,8 +18,14 @@ from dataclasses_class import ns
 from runner import Runner
 
 config = dacite.Config(
-    type_hooks={datetime: datetime.fromisoformat, date: date.fromisoformat},
-    cast=[Status, tuple],
+    type_hooks={
+        datetime: datetime.fromisoformat,
+        date: date.fromisoformat,
+        UUID: UUID,
+        Decimal: Decimal,
+        Path: Path,
+    },
+    cast=[Status, tuple, set, frozenset, deque],
 )
 
 

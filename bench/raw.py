@@ -4,9 +4,13 @@ Code written by hand for the dataclasses of dataclasses_class.py, without a libr
 """
 
 import json
+from collections import deque
 from datetime import date, datetime
+from decimal import Decimal
 from functools import partial
+from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import data
 from data import Status
@@ -335,6 +339,87 @@ def customer_from(d: dict[str, Any]) -> Any:
     )
 
 
+# Union of classes
+
+
+def pet_dict(o: Any) -> dict[str, Any]:
+    if o.kind == "cat":
+        return {"kind": o.kind, "name": o.name, "lives": o.lives}
+    return {"kind": o.kind, "name": o.name, "good": o.good}
+
+
+def pet_tuple(o: Any) -> tuple[Any, ...]:
+    if o.kind == "cat":
+        return (o.kind, o.name, o.lives)
+    return (o.kind, o.name, o.good)
+
+
+def pet_from(d: dict[str, Any]) -> Any:
+    if d["kind"] == "cat":
+        return ns.Cat(d["kind"], d["name"], d["lives"])
+    return ns.Dog(d["kind"], d["name"], d["good"])
+
+
+def pets_dict(o: Any) -> dict[str, Any]:
+    return {"pets": [pet_dict(v) for v in o.pets], "favorite": pet_dict(o.favorite)}
+
+
+def pets_tuple(o: Any) -> tuple[Any, ...]:
+    return ([pet_tuple(v) for v in o.pets], pet_tuple(o.favorite))
+
+
+def pets_from(d: dict[str, Any]) -> Any:
+    return ns.Pets([pet_from(v) for v in d["pets"]], pet_from(d["favorite"]))
+
+
+# set, frozenset and deque
+
+
+def set_deque_dict(o: Any) -> dict[str, Any]:
+    return {"ids": list(o.ids), "tags": list(o.tags), "queue": list(o.queue)}
+
+
+def set_deque_tuple(o: Any) -> tuple[Any, ...]:
+    return (list(o.ids), list(o.tags), list(o.queue))
+
+
+def set_deque_from(d: dict[str, Any]) -> Any:
+    return ns.SetDeque(set(d["ids"]), frozenset(d["tags"]), deque(d["queue"]))
+
+
+# UUID, Decimal and Path
+
+
+def stdlib_dict(o: Any) -> dict[str, Any]:
+    return {
+        "id": str(o.id),
+        "price": str(o.price),
+        "path": str(o.path),
+        "ids": [str(v) for v in o.ids],
+        "prices": [str(v) for v in o.prices],
+    }
+
+
+def stdlib_tuple(o: Any) -> tuple[Any, ...]:
+    return (
+        str(o.id),
+        str(o.price),
+        str(o.path),
+        [str(v) for v in o.ids],
+        [str(v) for v in o.prices],
+    )
+
+
+def stdlib_from(d: dict[str, Any]) -> Any:
+    return ns.StdlibTypes(
+        UUID(d["id"]),
+        Decimal(d["price"]),
+        Path(d["path"]),
+        [UUID(v) for v in d["ids"]],
+        [Decimal(v) for v in d["prices"]],
+    )
+
+
 # Shape: (to dict, to tuple, from dict)
 FUNCS = {
     "primitive": (primitive_dict, primitive_tuple, primitive_from),
@@ -347,6 +432,9 @@ FUNCS = {
     "list-of-classes": (primitive_list_dict, primitive_list_tuple, primitive_list_from),
     "generic": (page_dict, page_tuple, page_from),
     "realworld": (customer_dict, customer_tuple, customer_from),
+    "class-union": (pets_dict, pets_tuple, pets_from),
+    "set-deque": (set_deque_dict, set_deque_tuple, set_deque_from),
+    "stdlib-types": (stdlib_dict, stdlib_tuple, stdlib_from),
 }
 
 
