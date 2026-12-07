@@ -1046,3 +1046,56 @@ def test_union_plain_class_members() -> None:
 
     assert to_dict([1, "a"], c=list[Union[int, str]]) == [1, "a"]
     assert json.loads(to_json(Point(2), cls=Union[Point, int])) == {"Point": {"x": 2}}
+
+
+def test_union_deserialize_plain_members() -> None:
+    # A primitive Union member that is used as is (int, str, bool, float) is checked
+    # with isinstance only. The order of the members, the other members and the
+    # error message must not change.
+    import enum
+
+    class Color(enum.Enum):
+        RED = "red"
+
+    @serde
+    class Point:
+        x: int
+
+    @serde
+    class Foo:
+        ids: list[Union[int, str]]
+        bool_first: Union[bool, int]
+        int_first: Union[int, bool]
+        number: Union[float, str]
+        color: Union[Color, str]
+        point: Union[Point, int]
+        maybe: Optional[Union[int, str]]
+
+    d = {
+        "ids": [1, "a", 2],
+        "bool_first": True,
+        "int_first": True,
+        "number": 1.5,
+        "color": "red",
+        "point": {"Point": {"x": 1}},
+        "maybe": None,
+    }
+    f = Foo([1, "a", 2], True, True, 1.5, Color.RED, Point(1), None)
+    assert from_dict(Foo, d) == f
+    assert from_json(Foo, to_json(f)) == f
+    assert from_tuple(Foo, to_tuple(Foo([1], 1, 1, "s", "blue", 2, "x"))) == Foo(
+        [1], 1, 1, "s", "blue", 2, "x"
+    )
+
+    # Top-level types.
+    assert from_json(list[Union[int, str]], '[1, "a"]') == [1, "a"]
+
+    # A value of no member type: the error lists every member, as before.
+    with pytest.raises(SerdeError) as e:
+        from_dict(Foo, {**d, "number": [1]})
+    assert str(e.value) == (
+        "Can not deserialize [1] of type list into Union[float, str].\n"
+        "Reasons:\n"
+        " Failed to deserialize into float: Not a type of float\n"
+        " Failed to deserialize into str: Not a type of str"
+    )
