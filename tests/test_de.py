@@ -264,3 +264,55 @@ def test_deny_aliased_unknown_fields() -> None:
     f = from_json(Foo, '{"a": 10, "B": "foo"}')
     assert f.a == 10
     assert f.b == "foo"
+
+
+def test_from_dict_fast_path() -> None:
+    # from_dict, from_tuple and from_obj call the generated function of a pyserde class
+    # directly. The result must be the same as on the full path.
+    from typing import Generic, TypeVar
+
+    from serde import from_tuple
+    from serde.json import from_json
+
+    T = TypeVar("T")
+
+    @serde
+    class Foo:
+        a: int
+        f: float
+
+    @serde
+    class Page(Generic[T]):
+        items: list[T]
+
+    class Sub(Foo):
+        pass
+
+    # Options are passed through: an int for a float field is coerced from JSON only.
+    assert from_json(Foo, '{"a": 1, "f": 2}') == Foo(1, 2.0)
+    assert type(from_json(Foo, '{"a": 1, "f": 2}').f) is float
+    assert from_dict(Foo, {"a": 1, "f": 2}, deserialize_numbers=float).f == 2.0
+    assert from_tuple(Foo, (1, 2.5)) == Foo(1, 2.5)
+    assert from_obj(Foo, {"a": 1, "f": 2.5}, named=True, reuse_instances=None) == Foo(1, 2.5)
+
+    # An object of the class is returned as is.
+    foo = Foo(1, 2.5)
+    assert from_dict(Foo, foo) is foo
+
+    # A subclass without its own decorator uses the generated function of its parent,
+    # with the subclass as cls.
+    assert type(from_dict(Sub, {"a": 1, "f": 2.5})) is Sub
+
+    # A generic alias and a list of classes take the full path.
+    assert from_dict(Page[Foo], {"items": [{"a": 1, "f": 2.5}]}) == Page([Foo(1, 2.5)])
+    assert from_dict(list[Foo], [{"a": 1, "f": 2.5}]) == [Foo(1, 2.5)]
+
+    # Errors are raised as SerdeError.
+    for f in (
+        lambda: from_dict(Foo, {"a": 1}),
+        lambda: from_tuple(Foo, (1,)),
+        lambda: from_dict(Foo, [1, 2.5]),
+        lambda: from_obj(Foo, {"a": 1}, named=True, reuse_instances=None),
+    ):
+        with pytest.raises(SerdeError):
+            f()
