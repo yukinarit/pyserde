@@ -1226,7 +1226,8 @@ class Renderer:
         if is_bare_list(arg.type):
             return f"list({arg.data})"
         else:
-            return f"[{self.render(arg[0])} for v in {arg.data}]"
+            rvalue = self.render(arg[0])
+            return self._copy_plain(rvalue, arg.data, "list({})", f"[{rvalue} for v in {{}}]")
 
     def set(self, arg: DeField[Any]) -> str:
         """
@@ -1234,10 +1235,12 @@ class Renderer:
         """
         if is_bare_set(arg.type):
             return f"set({arg.data})"
-        elif is_frozen_set(arg.type):
-            return f"frozenset({self.render(arg[0])} for v in {arg.data})"
         else:
-            return f"set({self.render(arg[0])} for v in {arg.data})"
+            rvalue = self.render(arg[0])
+            ctor = "frozenset" if is_frozen_set(arg.type) else "set"
+            return self._copy_plain(
+                rvalue, arg.data, f"{ctor}({{}})", f"{ctor}({rvalue} for v in {{}})"
+            )
 
     def deque(self, arg: DeField[Any]) -> str:
         """
@@ -1246,7 +1249,13 @@ class Renderer:
         if is_bare_deque(arg.type):
             return f"collections.deque({arg.data})"
         else:
-            return f"collections.deque({self.render(arg[0])} for v in {arg.data})"
+            rvalue = self.render(arg[0])
+            return self._copy_plain(
+                rvalue,
+                arg.data,
+                "collections.deque({})",
+                f"collections.deque({rvalue} for v in {{}})",
+            )
 
     def counter(self, arg: DeField[Any]) -> str:
         """
@@ -1269,7 +1278,8 @@ class Renderer:
         elif is_variable_tuple(arg.type):
             earg = arg[0]
             earg.datavar = "v"
-            return f"tuple({self.render(earg)} for v in {arg.data})"
+            rvalue = self.render(earg)
+            return self._copy_plain(rvalue, arg.data, "tuple({})", f"tuple({rvalue} for v in {{}})")
         else:
             values = []
             for i, _typ in enumerate(type_args(arg.type)):
@@ -1306,7 +1316,28 @@ class Renderer:
         else:
             k = arg.key_field()
             v = arg.value_field()
-            return f"{{{self.dict_key(k)}: {self.render(v)} for k, v in {arg.data}.items()}}"
+            krvalue = self.dict_key(k)
+            vrvalue = self.render(v)
+            comp = f"{{{{{krvalue}: {vrvalue} for k, v in {{}}.items()}}}}"
+            if krvalue != "k":
+                return comp.format(arg.data)
+            # dict(x.items()), not dict(x): a value that is not a mapping is still an error.
+            return self._copy_plain(vrvalue, arg.data, "dict({}.items())", comp)
+
+    def _copy_plain(self, rvalue: str, data: str, copy: str, comp: str) -> str:
+        """
+        Render the copy of a container from the code `rvalue` for its values.
+
+        If the values are used as is, `copy` copies the container in C. If they are
+        floats, which `deserialize_numbers` may convert, `comp` is used only when it is
+        given. Otherwise `comp`, which converts each value. `copy` and `comp` have `{}`
+        where the data goes.
+        """
+        if rvalue == "v":
+            return copy.format(data)
+        if rvalue == "deserialize_numbers(v) if deserialize_numbers else v":
+            return f"({comp.format(data)} if deserialize_numbers else {copy.format(data)})"
+        return comp.format(data)
 
     def dict_key(self, arg: DeField[Any]) -> str:
         """

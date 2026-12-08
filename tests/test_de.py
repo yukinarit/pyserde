@@ -387,3 +387,73 @@ def test_enum_inline() -> None:
         from_dict(Foo, {**d, "status": "bad"})
     with pytest.raises(SerdeError):
         from_dict(Foo, {**d, "statuses": [["unhashable"]]})
+
+
+def test_render_container_of_plain_values() -> None:
+    # A container whose values are used as is is copied with list(), set(), tuple() or
+    # dict(), not with a comprehension.
+    from collections import deque
+
+    renderer = Renderer("foo", suppress_coerce=True)
+
+    def render(typ: Any) -> str:
+        return renderer.render(DeField(typ, "x", datavar="data"))
+
+    assert render(list[int]) == 'list(data["x"])'
+    assert render(set[str]) == 'set(data["x"])'
+    assert render(frozenset[int]) == 'frozenset(data["x"])'
+    assert render(deque[int]) == 'collections.deque(data["x"])'
+    assert render(tuple[int, ...]) == 'tuple(data["x"])'
+    assert render(dict[str, int]) == 'dict(data["x"].items())'
+    assert render(dict[str, list[int]]) == '{k: list(v) for k, v in data["x"].items()}'
+    assert render(list[float]) == (
+        '([deserialize_numbers(v) if deserialize_numbers else v for v in data["x"]] '
+        'if deserialize_numbers else list(data["x"]))'
+    )
+
+    # The coerce type check converts each value.
+    rendered = Renderer("foo").render(DeField(list[int], "x", datavar="data"))
+    assert rendered == '[coerce_object("None", "v", int, v) for v in data["x"]]'
+
+
+def test_container_of_plain_values() -> None:
+    from collections import deque
+
+    from serde import from_tuple
+    from serde.json import from_json
+
+    @serde
+    class Foo:
+        a: list[int]
+        b: set[str]
+        c: frozenset[int]
+        d: deque[int]
+        e: tuple[int, ...]
+        f: dict[str, int]
+        g: list[float]
+        h: dict[str, float]
+
+    d = {
+        "a": [1],
+        "b": ["x"],
+        "c": [2],
+        "d": [3],
+        "e": [4, 5],
+        "f": {"k": 6},
+        "g": [1.5],
+        "h": {"k": 2.5},
+    }
+    foo = from_dict(Foo, d)
+    assert foo == Foo([1], {"x"}, frozenset({2}), deque([3]), (4, 5), {"k": 6}, [1.5], {"k": 2.5})
+    assert type(foo.c) is frozenset and type(foo.d) is deque and type(foo.e) is tuple
+    assert foo.a is not d["a"] and foo.f is not d["f"]
+    assert from_tuple(Foo, tuple(d.values())) == foo
+
+    # From JSON, an int for a float value is converted.
+    foo = from_json(Foo, '{"a":[],"b":[],"c":[],"d":[],"e":[],"f":{},"g":[1],"h":{"k":2}}')
+    assert foo.g == [1.0] and type(foo.g[0]) is float
+    assert foo.h == {"k": 2.0} and type(foo.h["k"]) is float
+
+    # A list of pairs for a dict is still an error.
+    with pytest.raises(SerdeError):
+        from_dict(Foo, {**d, "f": [["k", 6]]})
