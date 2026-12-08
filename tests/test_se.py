@@ -1,7 +1,8 @@
 import enum
+from collections import Counter, deque
 from collections.abc import Sequence, MutableSequence
 from datetime import datetime
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 from typing_extensions import TypeAliasType
 
 import pytest
@@ -309,3 +310,63 @@ def test_to_dict_error_in_generated_function() -> None:
     ):
         with pytest.raises(SerdeError, match="bad value"):
             f()
+
+
+def test_render_container_of_plain_values() -> None:
+    # A container whose values are used as is is copied with list(), set(), tuple() or
+    # dict(), not with a comprehension.
+    renderer = Renderer(TO_ITER, suppress_coerce=True)
+
+    def render(typ: Any) -> str:
+        return renderer.render(SeField(typ, "x"))
+
+    assert render(list[int]) == "list(x)"
+    assert render(Sequence[str]) == "list(x)"
+    assert render(set[int]) == "list(x) if convert_sets else set(x)"
+    assert render(deque[str]) == "list(x)"
+    assert render(tuple[int, ...]) == "tuple(x)"
+    assert render(dict[str, int]) == "dict(x)"
+    assert render(Counter[str]) == "dict(x)"
+    assert render(list[Literal["a", "b"]]) == "list(x)"
+
+    # Values that need code keep the comprehension.
+    assert render(list[Foo]) == f"[v.__serde__.funcs['to_iter'](v, {kwargs}) for v in x]"
+    assert render(dict[str, list[int]]) == "{k: list(v) for k, v in x.items()}"
+
+    # The coerce type check converts each value.
+    rendered = Renderer(TO_ITER).render(SeField(list[int], "x"))
+    assert rendered == '[coerce_object("None", "v", int, v) for v in x]'
+
+
+def test_container_of_plain_values_is_copied() -> None:
+    @serde
+    class Foo:
+        a: list[int]
+        b: set[int]
+        c: frozenset[int]
+        d: deque[str]
+        e: tuple[int, ...]
+        f: dict[str, int]
+        g: Counter[str]
+
+    foo = Foo([1, 2], {3}, frozenset({4}), deque(["x"]), (5, 6), {"k": 7}, Counter("aab"))
+    d = to_dict(foo)
+    assert d == {
+        "a": [1, 2],
+        "b": {3},
+        "c": {4},
+        "d": ["x"],
+        "e": (5, 6),
+        "f": {"k": 7},
+        "g": {"a": 2, "b": 1},
+    }
+    assert type(d["c"]) is set
+    assert type(d["d"]) is list
+    assert type(d["g"]) is dict
+    for name in ("a", "b", "c", "d", "f", "g"):
+        assert d[name] is not getattr(foo, name)
+
+    d = to_dict(foo, convert_sets=True)
+    assert d["b"] == [3] and d["c"] == [4]
+
+    assert to_tuple(foo) == ([1, 2], {3}, {4}, ["x"], (5, 6), {"k": 7}, {"a": 2, "b": 1})
