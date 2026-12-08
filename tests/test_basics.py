@@ -13,6 +13,7 @@ from typing import (
     Optional,
     TypeVar,
     Any,
+    Union,
 )
 from collections import OrderedDict, defaultdict
 from types import MappingProxyType
@@ -21,6 +22,7 @@ import pytest
 
 import serde
 import serde.toml
+import serde.yaml
 
 from . import data
 from .common import (
@@ -1467,6 +1469,54 @@ def test_ordereddict_in_container() -> None:
     assert isinstance(ff.v, OrderedDict)
     assert list(ff.v) == [2, 1]
     assert isinstance(ff.w[0], OrderedDict)
+
+
+@pytest.mark.parametrize(
+    "se,de",
+    (format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle),
+)
+def test_ordereddict_top_level(se: Any, de: Any) -> None:
+    od = OrderedDict([("z", 1), ("a", 2), ("m", 3)])
+    restored = de(OrderedDict[str, int], se(od))
+    assert isinstance(restored, OrderedDict)
+    assert dict(restored) == dict(od)
+    if se is not serde.yaml.to_yaml:
+        # to_yaml sorts the keys (a known limit, see #843), so only the other formats
+        # keep the order.
+        assert list(restored) == ["z", "a", "m"]
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_ordereddict_in_union(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        v: Union[OrderedDict[str, int], int]
+
+    f = Foo(OrderedDict([("z", 1), ("a", 2)]))
+    ff = de(Foo, se(f))
+    assert isinstance(ff.v, OrderedDict)
+    assert dict(ff.v) == {"z": 1, "a": 2}
+    if se is not serde.yaml.to_yaml:
+        # to_yaml sorts the keys (a known limit, see #843).
+        assert list(ff.v) == ["z", "a"]
+
+    f = Foo(3)
+    assert de(Foo, se(f)) == f
+
+    assert isinstance(serde.from_dict(Foo, {"v": {"z": 1}}).v, OrderedDict)
+    assert serde.from_dict(Foo, {"v": 3}) == Foo(3)
+
+
+def test_ordereddict_wrong_value_type() -> None:
+    @serde.serde
+    class Foo:
+        v: OrderedDict[str, int]
+
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(Foo, {"v": {"z": "x"}})
+
+    with pytest.raises(serde.SerdeError):
+        serde.json.from_json(Foo, '{"v":{"z":"x"}}')
 
 
 def test_class_var() -> None:
