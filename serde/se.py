@@ -401,6 +401,33 @@ def find_global_class_serializer(typ: type[Any]) -> ClassSerializer | None:
     return None
 
 
+def _generated_func(o: Any, func_name: str) -> Callable[..., Any] | None:
+    """
+    The generated `func_name` function of `o` if `o` is an object of a pyserde class
+    and no global class serializer is registered for its class, else None. Calling it
+    gives the same result as the full path of `to_obj`, without its checks.
+    """
+    scope: Scope | None = getattr(o, SERDE_SCOPE, None)
+    if scope is None:
+        return None
+    if GLOBAL_CLASS_SERIALIZER and find_global_class_serializer(type(o)) is not None:
+        return None
+    return scope.funcs.get(func_name)
+
+
+def _serializable_to_obj(
+    o: Any, named: bool, reuse_instances: bool | None, convert_sets: bool | None, skip_none: bool
+) -> Any:
+    serde_scope: Scope = getattr(o, SERDE_SCOPE)
+    func_name = TO_DICT if named else TO_ITER
+    return serde_scope.funcs[func_name](
+        o,
+        reuse_instances=reuse_instances,
+        convert_sets=convert_sets,
+        skip_none=skip_none,
+    )
+
+
 def to_obj(
     o: Any,
     named: bool,
@@ -409,29 +436,13 @@ def to_obj(
     skip_none: bool = False,
     c: Any | None = None,
 ) -> Any:
-    def serializable_to_obj(object: Any) -> Any:
-        serde_scope: Scope = getattr(object, SERDE_SCOPE)
-        func_name = TO_DICT if named else TO_ITER
-        return serde_scope.funcs[func_name](
-            object,
-            reuse_instances=reuse_instances,
-            convert_sets=convert_sets,
-            skip_none=skip_none,
-        )
-
     try:
         # Fast path for an object of a pyserde class: call its generated function
-        # directly. It gives the same result as the checks below, without their cost.
-        # A type in `c` (e.g. a Union) and a global class serializer for the type
-        # still take the full path.
+        # directly. A type in `c` (e.g. a Union) takes the full path.
         if c is None:
-            scope: Scope | None = getattr(o, SERDE_SCOPE, None)
-            if scope is not None and (
-                not GLOBAL_CLASS_SERIALIZER or find_global_class_serializer(type(o)) is None
-            ):
-                func = scope.funcs.get(TO_DICT if named else TO_ITER)
-                if func is not None:
-                    return func(o, reuse_instances, convert_sets, skip_none)
+            func = _generated_func(o, TO_DICT if named else TO_ITER)
+            if func is not None:
+                return func(o, reuse_instances, convert_sets, skip_none)
 
         thisfunc = functools.partial(
             to_obj,
@@ -464,9 +475,9 @@ def to_obj(
             # is passed, because it is surprising for users
             # See https://github.com/yukinarit/pyserde/issues/480
             serialize(type(o), type_check=disabled)
-            return serializable_to_obj(o)
+            return _serializable_to_obj(o, named, reuse_instances, convert_sets, skip_none)
         elif is_serializable(o):
-            return serializable_to_obj(o)
+            return _serializable_to_obj(o, named, reuse_instances, convert_sets, skip_none)
         elif is_bearable(o, list):  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
             return [thisfunc(e) for e in o]
         elif is_bearable(o, tuple):  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
@@ -528,6 +539,14 @@ def to_tuple(
     >>> to_tuple(lst)
     [(10, 'foo', 100.0, True), (20, 'foo', 100.0, True)]
     """
+    if c is None:
+        # The fast path of to_obj, without the extra call.
+        func = _generated_func(o, TO_ITER)
+        if func is not None:
+            try:
+                return func(o, reuse_instances, convert_sets, skip_none)  # type: ignore[no-any-return]
+            except Exception as e:
+                raise SerdeError(e) from None
     return to_obj(  # type: ignore
         o,
         named=False,
@@ -587,6 +606,14 @@ def to_dict(
     >>> to_dict(lst)
     [{'i': 10, 's': 'foo', 'f': 100.0, 'b': True}, {'i': 20, 's': 'foo', 'f': 100.0, 'b': True}]
     """
+    if c is None:
+        # The fast path of to_obj, without the extra call.
+        func = _generated_func(o, TO_DICT)
+        if func is not None:
+            try:
+                return func(o, reuse_instances, convert_sets, skip_none)  # type: ignore[no-any-return]
+            except Exception as e:
+                raise SerdeError(e) from None
     return to_obj(  # type: ignore
         o,
         named=True,
