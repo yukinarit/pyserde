@@ -1185,3 +1185,64 @@ def test_union_of_plain_types_with_global_class_serializer() -> None:
         }
     finally:
         GLOBAL_CLASS_SERIALIZER[:] = snapshot
+
+
+def test_union_of_plain_types_deserialize() -> None:
+    # A value of a Union of int, str and bool is used as is when its class is a member.
+    # Other values still go through the union function.
+    import enum
+
+    class IntColor(enum.IntEnum):
+        RED = 1
+
+    @serde(type_check=disabled)
+    class Foo:
+        ids: list[Union[int, str]]
+        settings: dict[str, Union[str, bool, int]]
+        value: Union[int, str]
+
+    d = {"ids": [1, "a"], "settings": {"x": True, "y": 5}, "value": "v"}
+    assert from_dict(Foo, d) == Foo([1, "a"], {"x": True, "y": 5}, "v")
+    assert from_tuple(Foo, tuple(d.values())) == Foo([1, "a"], {"x": True, "y": 5}, "v")
+
+    # A subclass of a member goes through the union function, as before.
+    foo = from_dict(Foo, {"ids": [True, IntColor.RED], "settings": {}, "value": IntColor.RED})
+    assert foo.ids == [True, IntColor.RED] and foo.value is IntColor.RED
+
+    # A value of no member type is an error with the same message, in a container and
+    # in a field.
+    for bad in ({**d, "ids": [1.5]}, {**d, "value": 1.5}):
+        with pytest.raises(SerdeError) as e:
+            from_dict(Foo, bad)
+        assert str(e.value) == (
+            "Can not deserialize 1.5 of type float into Union[int, str].\n"
+            "Reasons:\n"
+            " Failed to deserialize into int: Not a type of int\n"
+            " Failed to deserialize into str: Not a type of str"
+        )
+
+
+def test_union_of_plain_types_deserialize_with_global_class_deserializer() -> None:
+    # A global class deserializer for a member type is still used.
+    from plum import dispatch
+
+    from serde import ClassDeserializer, add_deserializer
+    from serde.core import GLOBAL_CLASS_DESERIALIZER
+
+    class IntDeserializer(ClassDeserializer):
+        @dispatch
+        def deserialize(self, cls: type[int], value: Any) -> int:
+            return int(value) * 10
+
+    snapshot = list(GLOBAL_CLASS_DESERIALIZER)
+    add_deserializer(IntDeserializer())
+    try:
+
+        @serde(type_check=disabled)
+        class Foo:
+            ids: list[Union[int, str]]
+            value: Union[int, str]
+
+        assert from_dict(Foo, {"ids": [1, "a"], "value": 2}) == Foo([10, "a"], 20)
+    finally:
+        GLOBAL_CLASS_DESERIALIZER[:] = snapshot
