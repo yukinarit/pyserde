@@ -1,11 +1,12 @@
 import enum
 from collections.abc import Sequence, MutableSequence
-from typing import Annotated, Any
+from datetime import datetime
+from typing import Annotated, Any, Optional
 from typing_extensions import TypeAliasType
 
 import pytest
 
-from serde import asdict, astuple, serialize, to_dict, to_tuple
+from serde import asdict, astuple, serde, serialize, to_dict, to_tuple
 from serde.json import to_json
 from serde.msgpack import to_msgpack
 from serde.se import SeField, Renderer
@@ -137,6 +138,68 @@ def test_convert_sets_option() -> None:
     assert a_dict == {"v": ["a", "b"]} or a_dict == {"v": ["b", "a"]}
 
     assert {"v": {"a", "b"}} == to_dict(a, convert_sets=False)
+
+
+@serde
+class FastPath:
+    s: set[int]
+    o: Optional[int] = None
+    dt: datetime = datetime(2020, 1, 1)
+
+
+@serde
+class FastPathSub(FastPath):
+    x: int = 5
+
+
+DT = datetime(2020, 1, 1)
+DT_STR = "2020-01-01T00:00:00"
+
+
+# to_dict and to_tuple call the generated function of a pyserde object directly, with
+# reuse_instances, convert_sets and skip_none as positional arguments. Each option and
+# each mix of them must reach the generated code in the right place.
+@pytest.mark.parametrize(
+    "kwargs,expected",
+    [
+        ({}, {"s": {1}, "o": None, "dt": DT}),
+        ({"convert_sets": True}, {"s": [1], "o": None, "dt": DT}),
+        ({"convert_sets": False}, {"s": {1}, "o": None, "dt": DT}),
+        ({"skip_none": True}, {"s": {1}, "dt": DT}),
+        ({"reuse_instances": False}, {"s": {1}, "o": None, "dt": DT_STR}),
+        ({"reuse_instances": True}, {"s": {1}, "o": None, "dt": DT}),
+        ({"convert_sets": True, "skip_none": True}, {"s": [1], "dt": DT}),
+        ({"convert_sets": True, "reuse_instances": False}, {"s": [1], "o": None, "dt": DT_STR}),
+        ({"skip_none": True, "reuse_instances": False}, {"s": {1}, "dt": DT_STR}),
+        (
+            {"convert_sets": True, "skip_none": True, "reuse_instances": False},
+            {"s": [1], "dt": DT_STR},
+        ),
+    ],
+)
+def test_to_dict_fast_path_options(kwargs: dict[str, Any], expected: dict[str, Any]) -> None:
+    assert to_dict(FastPath({1}), **kwargs) == expected
+    assert to_dict(FastPathSub({1}), **kwargs) == {**expected, "x": 5}
+    # A nested pyserde object gets the same options.
+    assert to_dict([FastPath({1})], **kwargs) == [expected]
+
+
+# skip_none does not change a tuple: every field keeps its position.
+@pytest.mark.parametrize(
+    "kwargs,expected",
+    [
+        ({}, ({1}, None, DT)),
+        ({"convert_sets": True}, ([1], None, DT)),
+        ({"skip_none": True}, ({1}, None, DT)),
+        ({"reuse_instances": False}, ({1}, None, DT_STR)),
+        ({"convert_sets": True, "reuse_instances": False}, ([1], None, DT_STR)),
+        ({"convert_sets": True, "skip_none": True, "reuse_instances": False}, ([1], None, DT_STR)),
+    ],
+)
+def test_to_tuple_fast_path_options(kwargs: dict[str, Any], expected: tuple[Any, ...]) -> None:
+    assert to_tuple(FastPath({1}), **kwargs) == expected
+    assert to_tuple(FastPathSub({1}), **kwargs) == (*expected, 5)
+    assert to_tuple([FastPath({1})], **kwargs) == [expected]
 
 
 @serialize
