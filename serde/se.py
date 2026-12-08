@@ -280,6 +280,7 @@ def serialize(
         g["is_dataclass"] = is_dataclass
         g["typename"] = typename  # used in union functions
         g["is_instance"] = is_instance  # used in union functions
+        g["NoneType"] = type(None)  # used in unions of plain types
         g["to_obj"] = to_obj
         g["typing"] = typing
         g["Literal"] = Literal
@@ -1139,7 +1140,9 @@ class Renderer:
         else:
             earg = arg[0]
             earg.name = "v"
-            return f"[{self.render(earg)} for v in {arg.varname}]"
+            rvalue = self.render(earg)
+            comp = f"[{rvalue} for v in {arg.varname}]"
+            return self._copy_plain_union(earg, rvalue, arg.varname, f"list({arg.varname})", comp)
 
     def set(self, arg: SeField[Any]) -> str:
         """
@@ -1150,10 +1153,13 @@ class Renderer:
         else:
             earg = arg[0]
             earg.name = "v"
-            return (
-                f"[{self.render(earg)} for v in {arg.varname}] "
-                f"if convert_sets else set({self.render(earg)} for v in {arg.varname})"
+            rvalue = self.render(earg)
+            comp = (
+                f"[{rvalue} for v in {arg.varname}] "
+                f"if convert_sets else set({rvalue} for v in {arg.varname})"
             )
+            copy = f"(list({arg.varname}) if convert_sets else set({arg.varname}))"
+            return self._copy_plain_union(earg, rvalue, arg.varname, copy, f"({comp})")
 
     def deque(self, arg: SeField[Any]) -> str:
         """
@@ -1164,7 +1170,9 @@ class Renderer:
         else:
             earg = arg[0]
             earg.name = "v"
-            return f"[{self.render(earg)} for v in {arg.varname}]"
+            rvalue = self.render(earg)
+            comp = f"[{rvalue} for v in {arg.varname}]"
+            return self._copy_plain_union(earg, rvalue, arg.varname, f"list({arg.varname})", comp)
 
     def counter(self, arg: SeField[Any]) -> str:
         """
@@ -1186,7 +1194,9 @@ class Renderer:
         elif is_variable_tuple(arg.type):
             earg = arg[0]
             earg.name = "v"
-            return f"tuple({self.render(earg)} for v in {arg.varname})"
+            rvalue = self.render(earg)
+            comp = f"tuple({rvalue} for v in {arg.varname})"
+            return self._copy_plain_union(earg, rvalue, arg.varname, f"tuple({arg.varname})", comp)
         else:
             rvalues = []
             for i, _ in enumerate(type_args(arg.type)):
@@ -1206,7 +1216,14 @@ class Renderer:
             karg.name = "k"
             varg = arg[1]
             varg.name = "v"
-            return f"{{{self.render(karg)}: {self.render(varg)} for k, v in {arg.varname}.items()}}"
+            krvalue = self.render(karg)
+            vrvalue = self.render(varg)
+            comp = f"{{{krvalue}: {vrvalue} for k, v in {arg.varname}.items()}}"
+            if krvalue != "k":
+                return comp
+            return self._copy_plain_union(
+                varg, vrvalue, f"{arg.varname}.values()", f"dict({arg.varname})", comp
+            )
 
     def enum(self, arg: SeField[Any]) -> str:
         return f"enum_value({typename(arg.type)}, {arg.varname})"
@@ -1231,10 +1248,57 @@ class Renderer:
         func_name = union_func_name(UNION_SE_PREFIX, list(type_args(arg.type)))
         # The union function is defined in the same globals, so call it by name
         # instead of looking it up in serde_scope.funcs for every value.
-        return f"{func_name}({arg.varname}, reuse_instances, convert_sets, skip_none)"
+        call = f"{func_name}({arg.varname}, reuse_instances, convert_sets, skip_none)"
+        types = _plain_union_types(arg.type)
+        if types is None:
+            return call
+        # The union function returns a value of one of these classes as is: skip the call.
+        var = arg.varname
+        return f"({var} if {var}.__class__ in ({', '.join(types)},) else {call})"
+
+    def _copy_plain_union(
+        self, earg: SeField[Any], rvalue: str, values: str, copy: str, comp: str
+    ) -> str:
+        """
+        Render `copy` if the values of a container are a union of plain types, and each
+        value is of one of these classes: the values are then used as is. Otherwise
+        render `comp`.
+        """
+        if not is_union(earg.type):
+            return comp
+        types = _plain_union_types(earg.type)
+        if types is None or rvalue != self.union_func(earg):
+            # A custom serializer, or a legacy class serializer, is used for the values.
+            return comp
+        # map(type, ...) checks the classes of all values in C.
+        return f"{copy} if {{{', '.join(types)}}}.issuperset(map(type, {values})) else {comp}"
 
     def literal(self, arg: SeField[Any]) -> str:
         return f"{arg.varname}"
+
+
+_PLAIN_TYPES = {int: "int", str: "str", float: "float", bool: "bool", type(None): "NoneType"}
+
+
+def _plain_union_types(typ: Any) -> list[str] | None:
+    """
+    The names of the member classes of the union `typ`, if every member is a plain type
+    that the union function returns as is: `int`, `str`, `float`, `bool` or `None`.
+    """
+    args = type_args(typ)
+    if not args or is_opt(typ):
+        return None
+    try:
+        if not all(a in _PLAIN_TYPES for a in args):
+            return None
+    except TypeError:  # an unhashable type argument
+        return None
+    renderer = Renderer(TO_DICT, suppress_coerce=True)
+    for a in args:
+        if a is not type(None) and renderer.render(SeField(a, "obj")) != "obj":
+            # A global class serializer is used for this type.
+            return None
+    return [_PLAIN_TYPES[a] for a in args]
 
 
 def enum_value(cls: Any, e: Any) -> Any:
