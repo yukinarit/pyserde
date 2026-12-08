@@ -1168,6 +1168,9 @@ class Renderer:
             earg = arg[0]
             earg.name = "v"
             rvalue = self.render(earg)
+            if rvalue == "v":
+                # The elements are used as is: copy the list in C, not in a Python loop.
+                return f"list({arg.varname})"
             comp = f"[{rvalue} for v in {arg.varname}]"
             return self._copy_plain_union(earg, rvalue, arg.varname, f"list({arg.varname})", comp)
 
@@ -1181,6 +1184,8 @@ class Renderer:
             earg = arg[0]
             earg.name = "v"
             rvalue = self.render(earg)
+            if rvalue == "v":
+                return f"list({arg.varname}) if convert_sets else set({arg.varname})"
             comp = (
                 f"[{rvalue} for v in {arg.varname}] "
                 f"if convert_sets else set({rvalue} for v in {arg.varname})"
@@ -1198,6 +1203,8 @@ class Renderer:
             earg = arg[0]
             earg.name = "v"
             rvalue = self.render(earg)
+            if rvalue == "v":
+                return f"list({arg.varname})"
             comp = f"[{rvalue} for v in {arg.varname}]"
             return self._copy_plain_union(earg, rvalue, arg.varname, f"list({arg.varname})", comp)
 
@@ -1210,7 +1217,10 @@ class Renderer:
         else:
             karg = arg[0]
             karg.name = "k"
-            return f"{{{self.render(karg)}: v for k, v in {arg.varname}.items()}}"
+            krvalue = self.render(karg)
+            if krvalue == "k":
+                return f"dict({arg.varname})"
+            return f"{{{krvalue}: v for k, v in {arg.varname}.items()}}"
 
     def tuple(self, arg: SeField[Any]) -> str:
         """
@@ -1222,6 +1232,8 @@ class Renderer:
             earg = arg[0]
             earg.name = "v"
             rvalue = self.render(earg)
+            if rvalue == "v":
+                return f"tuple({arg.varname})"
             comp = f"tuple({rvalue} for v in {arg.varname})"
             return self._copy_plain_union(earg, rvalue, arg.varname, f"tuple({arg.varname})", comp)
         else:
@@ -1248,6 +1260,8 @@ class Renderer:
             comp = f"{{{krvalue}: {vrvalue} for k, v in {arg.varname}.items()}}"
             if krvalue != "k":
                 return comp
+            if vrvalue == "v":
+                return f"dict({arg.varname})"
             return self._copy_plain_union(
                 varg, vrvalue, f"{arg.varname}.values()", f"dict({arg.varname})", comp
             )
