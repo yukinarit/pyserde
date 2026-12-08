@@ -28,6 +28,7 @@ from serde import (
     InternalTagging,
     AdjacentTagging,
     Untagged,
+    disabled,
 )
 from serde.json import from_json, to_json
 
@@ -1099,3 +1100,88 @@ def test_union_deserialize_plain_members() -> None:
         " Failed to deserialize into float: Not a type of float\n"
         " Failed to deserialize into str: Not a type of str"
     )
+
+
+def test_union_of_plain_types_serialize() -> None:
+    # A value of a Union of int, str, float, bool and None is used as is when its class
+    # is a member. Other values still go through the union function.
+    import enum
+    from collections import deque
+
+    class IntColor(enum.IntEnum):
+        RED = 1
+
+    @serde(type_check=disabled)
+    class Foo:
+        ids: list[Union[int, str]]
+        tags: set[Union[int, str]]
+        queue: deque[Union[int, str]]
+        nums: tuple[Union[int, float], ...]
+        settings: dict[str, Union[str, bool, int]]
+        value: Union[int, str]
+        maybe: Union[int, str, None]
+
+    f = Foo([1, "a"], {2, "b"}, deque([3, "c"]), (4, 1.5), {"x": True, "y": 5}, "v", None)
+    d = to_dict(f)
+    assert d == {
+        "ids": [1, "a"],
+        "tags": {2, "b"},
+        "queue": [3, "c"],
+        "nums": (4, 1.5),
+        "settings": {"x": True, "y": 5},
+        "value": "v",
+        "maybe": None,
+    }
+    # New containers, of the same types as before.
+    assert d["ids"] is not f.ids and d["settings"] is not f.settings
+    assert type(d["tags"]) is set and type(d["queue"]) is list
+    assert sorted(to_dict(f, convert_sets=True)["tags"], key=str) == [2, "b"]
+    assert to_tuple(f) == ([1, "a"], {2, "b"}, [3, "c"], (4, 1.5), {"x": True, "y": 5}, "v", None)
+
+    # A subclass of a member, such as bool for int or an IntEnum, goes through the union
+    # function, as before.
+    f = Foo([True, IntColor.RED], set(), deque(), (), {"x": IntColor.RED}, True, IntColor.RED)
+    d = to_dict(f)
+    assert d["ids"] == [True, IntColor.RED] and d["ids"][1] is IntColor.RED
+    assert d["settings"]["x"] is IntColor.RED
+    assert d["value"] is True and d["maybe"] is IntColor.RED
+
+    # A value of no member type is still an error, in a container and in a field.
+    for bad in (
+        Foo([1.5], set(), deque(), (), {}, 1, None),  # type: ignore[list-item]
+        Foo([], set(), deque(), (), {"x": 1.5}, 1, None),  # type: ignore[dict-item]
+        Foo([], set(), deque(), (), {}, 1.5, None),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(SerdeError, match=r"Can not serialize 1\.5 of type float"):
+            to_dict(bad)
+
+
+def test_union_of_plain_types_with_global_class_serializer() -> None:
+    # A global class serializer for a member type is still used.
+    from plum import dispatch
+
+    from serde import ClassSerializer, add_serializer
+    from serde.core import GLOBAL_CLASS_SERIALIZER
+
+    class IntSerializer(ClassSerializer):
+        @dispatch
+        def serialize(self, value: int) -> str:
+            return f"int:{value}"
+
+    snapshot = list(GLOBAL_CLASS_SERIALIZER)
+    add_serializer(IntSerializer())
+    try:
+
+        @serde
+        class Foo:
+            ids: list[Union[int, str]]
+            settings: dict[str, Union[int, str]]
+            value: Union[int, str]
+
+        assert to_dict(Foo([1, "a"], {"x": 2}, 3)) == {
+            "ids": ["int:1", "a"],
+            "settings": {"x": "int:2"},
+            "value": "int:3",
+        }
+    finally:
+        GLOBAL_CLASS_SERIALIZER[:] = snapshot
