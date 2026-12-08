@@ -553,6 +553,43 @@ def _from_obj_collection(
     return _UNHANDLED
 
 
+def _generated_func(c: Any, o: Any, func_name: str) -> Callable[..., Any] | None:
+    """
+    The generated `func_name` function of `c` if `c` is a pyserde class, `o` is not
+    already an object of `c` and no global class deserializer is registered for `c`,
+    else None. Calling it with `c` as `cls` and `maybe_generic` gives the same result
+    as the full path of `from_obj`, without its checks.
+    """
+    if type(o) is c or not isinstance(c, type):
+        return None
+    scope: Scope | None = getattr(c, SERDE_SCOPE, None)
+    if scope is None:
+        return None
+    if GLOBAL_CLASS_DESERIALIZER and find_global_class_deserializer(c) is not None:
+        return None
+    return scope.funcs.get(func_name)
+
+
+def _call_generated_func(
+    func: Callable[..., Any],
+    c: Any,
+    o: Any,
+    reuse_instances: bool | None,
+    deserialize_numbers: Callable[[str | int], float] | None,
+) -> Any:
+    """
+    Call a generated function from `_generated_func`, and raise errors like `from_obj`.
+    """
+    try:
+        # cls, maybe_generic, maybe_generic_type_vars, data, variable_type_args,
+        # reuse_instances, deserialize_numbers
+        return func(c, c, None, o, None, reuse_instances, deserialize_numbers)
+    except UserError as e:
+        raise e.inner from None
+    except Exception as e:
+        raise SerdeError(e) from None
+
+
 def from_obj(
     c: type[T],
     o: Any,
@@ -570,6 +607,11 @@ def from_obj(
     """
 
     res: Any
+
+    # Fast path for a pyserde class: call its generated function directly.
+    func = _generated_func(c, o, FROM_DICT if named else FROM_ITER)
+    if func is not None:
+        return _call_generated_func(func, c, o, reuse_instances, deserialize_numbers)  # type: ignore[no-any-return]
 
     # A PEP 695 type alias (``type T = Foo | Bar``) is a TypeAliasType, not the
     # aliased type itself, so unwrap it to recognize e.g. a union. A NewType over a
@@ -713,6 +755,10 @@ def from_dict(
     >>> from_dict(list[Foo], lst)
     [Foo(i=10, s='foo', f=100.0, b=True), Foo(i=20, s='foo', f=100.0, b=True)]
     """
+    # The fast path of from_obj, without the extra call.
+    func = _generated_func(cls, o, FROM_DICT)
+    if func is not None:
+        return _call_generated_func(func, cls, o, reuse_instances, deserialize_numbers)
     return from_obj(
         cls,
         o,
@@ -779,6 +825,10 @@ def from_tuple(
     >>> from_tuple(list[Foo], lst)
     [Foo(i=10, s='foo', f=100.0, b=True), Foo(i=20, s='foo', f=100.0, b=True)]
     """
+    # The fast path of from_obj, without the extra call.
+    func = _generated_func(cls, o, FROM_ITER)
+    if func is not None:
+        return _call_generated_func(func, cls, o, reuse_instances, deserialize_numbers)
     return from_obj(
         cls,
         o,
