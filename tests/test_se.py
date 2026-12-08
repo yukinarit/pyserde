@@ -286,3 +286,26 @@ def test_to_json_bare_enum_and_enum_dict_key() -> None:
     assert to_json(E.FOO) == '"foo"'
     assert to_json([E.FOO]) == '["foo"]'
     assert to_json({E.FOO: "x"}) == '{"foo":"x"}'
+
+
+def test_to_dict_error_in_generated_function() -> None:
+    # An error in the generated function of a pyserde object is raised as SerdeError
+    # by to_dict, to_tuple and to_obj, also when it is called on the fast path.
+    from serde import SerdeError, field
+    from serde.se import to_obj
+
+    def fail(v: Any) -> Any:
+        raise ValueError("bad value")
+
+    @serde
+    class Foo:
+        a: int = field(serializer=fail)
+
+    for f in (
+        lambda: to_dict(Foo(1)),
+        lambda: to_tuple(Foo(1)),
+        lambda: to_obj(Foo(1), named=True),
+        lambda: to_dict([Foo(1)]),
+    ):
+        with pytest.raises(SerdeError, match="bad value"):
+            f()
