@@ -14,7 +14,7 @@ from uuid import UUID
 
 import data
 from data import Status
-from dataclasses_class import OBJECTS, ns
+from dataclasses_class import ns
 from runner import Runner
 
 # Primitive
@@ -481,7 +481,9 @@ def de(from_dict: Any, s: str) -> Any:
 
 
 def new(shape: str) -> Runner:
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     to_dict, to_tuple, from_dict = FUNCS[shape]
     return Runner(
         "raw",

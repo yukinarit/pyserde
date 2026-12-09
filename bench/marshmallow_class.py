@@ -16,7 +16,7 @@ from typing import Any
 import data
 import marshmallow as ms
 from data import Status
-from dataclasses_class import OBJECTS, ns
+from dataclasses_class import ns
 from marshmallow import fields, validate
 from runner import Runner
 
@@ -179,7 +179,9 @@ SCHEMAS: dict[str, ms.Schema] = {
 def new(shape: str) -> Runner:
     if shape not in SCHEMAS:
         return Runner("marshmallow", None, None, None, None)
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     s = SCHEMAS[shape]
     return Runner(
         "marshmallow",

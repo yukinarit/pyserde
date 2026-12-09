@@ -17,15 +17,15 @@ from serde.json import from_json, to_json
 # (de)serializes, and the "dataclass" runner must time unchanged classes.
 ns = models.define(dataclass)
 
-OBJECTS = {shape: data.build(shape, ns) for shape in data.SHAPES}
-
 
 def new(shape: str) -> Runner:
     if shape == "class-union":
         # Without a decorator, a union of classes uses the default tagging, so the
         # JSON is not the untagged JSON of this shape.
         return Runner("pyserde-dataclass", None, None, None, None)
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     return Runner(
         "pyserde-dataclass",
         partial(to_json, obj),
