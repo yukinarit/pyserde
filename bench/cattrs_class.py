@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import UUID
 
 import data
-from attrs_class import OBJECTS, ns
+from attrs_class import ns
 from cattrs.preconf.json import make_converter
 from runner import Runner
 
@@ -21,7 +21,9 @@ for _cls in (UUID, Decimal, Path):
 
 
 def new(shape: str) -> Runner:
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     return Runner(
         "cattrs",
         partial(converter.dumps, obj),

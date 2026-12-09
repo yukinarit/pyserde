@@ -188,7 +188,7 @@ TESTCASES: dict[str, dict[str, Callable[[Any], None]]] = {
     # Not "generic" and "class-union": pyserde's to_tuple returns dicts, not tuples,
     # for objects in TypeVar fields and in a Union, so it would time a wrong result.
     "astuple": {
-        s: same_data(dataclasses.astuple(dc.OBJECTS[s]))
+        s: same_data(dataclasses.astuple(data.build(s, dc.ns)))
         for s in data.SHAPES
         if s not in ("generic", "class-union")
     },

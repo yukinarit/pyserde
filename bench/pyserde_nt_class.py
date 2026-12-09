@@ -16,11 +16,11 @@ ns = models.define(
     serde(type_check=disabled), untagged_deco=serde(type_check=disabled, tagging=Untagged)
 )
 
-OBJECTS = {shape: data.build(shape, ns) for shape in data.SHAPES}
-
 
 def new(shape: str) -> Runner:
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     return Runner(
         "pyserde-nt",
         partial(to_json, obj),
