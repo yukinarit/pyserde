@@ -726,13 +726,141 @@ def test_tagging_with_renamed_class() -> None:
     assert from_dict(Adjacent, d_adj) == f_adj
 
     # The original class name is no longer accepted as a tag
-    with pytest.raises(SerdeError):
+    with pytest.raises(SerdeError, match="tag 'A' isn't found"):
         from_dict(Internal, {"a": [{"type": "ConfigA", "v": "foo"}]})
 
     # Top-level union with tagging
     union = InternalTagging("type", Union[ConfigA, ConfigB])
     assert to_json(ConfigB(1), cls=union) == '{"v":1,"type":"B"}'
     assert from_json(union, '{"v":1,"type":"B"}') == ConfigB(1)
+
+
+@serde(rename="A")
+class RenamedA:
+    v: str
+
+
+@serde(rename="B")
+class RenamedB:
+    v: int
+
+
+@serde
+class RenamedExternal:
+    a: Union[RenamedA, RenamedB]
+    b: Optional[Union[RenamedA, RenamedB]]
+    c: list[Union[RenamedA, RenamedB]]
+
+
+@serde(tagging=InternalTagging("type"))
+class RenamedInternal:
+    a: Union[RenamedA, RenamedB]
+    b: Optional[Union[RenamedA, RenamedB]]
+    c: list[Union[RenamedA, RenamedB]]
+
+
+@serde(tagging=AdjacentTagging("type", "content"))
+class RenamedAdjacent:
+    a: Union[RenamedA, RenamedB]
+    b: Optional[Union[RenamedA, RenamedB]]
+    c: list[Union[RenamedA, RenamedB]]
+
+
+@pytest.mark.parametrize("cls", [RenamedExternal, RenamedInternal, RenamedAdjacent])
+def test_tagging_with_renamed_class_round_trip(fmt: Any, cls: Any) -> None:
+    se, de = fmt
+    obj = cls(RenamedB(10), RenamedA("foo"), [RenamedA("bar"), RenamedB(20)])
+    assert de(cls, se(obj)) == obj
+
+
+def test_tagging_with_renamed_class_optional() -> None:
+    @serde(rename="A")
+    class OptA:
+        v: str
+
+    @serde(rename="B")
+    class OptB:
+        v: int
+
+    @serde
+    class Foo:
+        a: Optional[Union[OptA, OptB]]
+
+    assert to_dict(Foo(OptB(1))) == {"a": {"B": {"v": 1}}}
+    assert from_dict(Foo, {"a": {"B": {"v": 1}}}) == Foo(OptB(1))
+    assert to_dict(Foo(None)) == {"a": None}
+    assert from_dict(Foo, {"a": None}) == Foo(None)
+
+
+def test_tagging_with_renamed_class_serialize_only() -> None:
+    from serde import deserialize, serialize
+
+    @deserialize
+    @serialize(rename="SO")
+    class SerOnly:
+        v: int
+
+    @serde
+    class Other:
+        v: str
+
+    @serde
+    class Foo:
+        a: Union[SerOnly, Other]
+
+    # `rename` from `@serialize` is also used by a plain `@deserialize`
+    assert to_dict(Foo(SerOnly(1))) == {"a": {"SO": {"v": 1}}}
+    assert from_dict(Foo, {"a": {"SO": {"v": 1}}}) == Foo(SerOnly(1))
+
+
+def test_tagging_with_renamed_class_subclass() -> None:
+    @serde(rename="P")
+    class Parent:
+        v: int
+
+    @serde
+    class Child(Parent):
+        w: int = 0
+
+    @serde
+    class Foo:
+        a: Union[Child, Parent]
+
+    # A subclass with its own `@serde` doesn't inherit the parent's tag
+    assert to_dict(Foo(Child(1, 2))) == {"a": {"Child": {"v": 1, "w": 2}}}
+    assert to_dict(Foo(Parent(1))) == {"a": {"P": {"v": 1}}}
+    assert from_dict(Foo, {"a": {"Child": {"v": 1, "w": 2}}}) == Foo(Child(1, 2))
+    assert from_dict(Foo, {"a": {"P": {"v": 1}}}) == Foo(Parent(1))
+
+
+@pytest.mark.parametrize("tag", ['a"b', "a\\b", "a'b", "a\nb"])
+def test_tagging_with_renamed_class_special_characters(tag: str) -> None:
+    @serde(rename=tag)
+    class Special:
+        v: int
+
+    @serde
+    class Other:
+        v: str
+
+    @serde
+    class External:
+        a: Union[Special, Other]
+
+    @serde(tagging=InternalTagging("type"))
+    class Internal:
+        a: Union[Special, Other]
+
+    @serde(tagging=AdjacentTagging("type", "content"))
+    class Adjacent:
+        a: Union[Special, Other]
+
+    assert to_dict(External(Special(1))) == {"a": {tag: {"v": 1}}}
+    assert from_dict(External, {"a": {tag: {"v": 1}}}) == External(Special(1))
+    assert to_dict(Internal(Special(1))) == {"a": {"type": tag, "v": 1}}
+    assert from_dict(Internal, {"a": {"type": tag, "v": 1}}) == Internal(Special(1))
+    assert to_dict(Adjacent(Special(1))) == {"a": {"type": tag, "content": {"v": 1}}}
+    assert from_dict(Adjacent, {"a": {"type": tag, "content": {"v": 1}}}) == Adjacent(Special(1))
 
 
 def test_untagged() -> None:

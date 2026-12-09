@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import functools
+import json
 import logging
 import re
 import casefy
@@ -997,9 +998,22 @@ def tag_name(typ: Any) -> str:
     class level `rename` if specified, otherwise the type name.
     """
     scope: Scope | None = getattr(typ, SERDE_SCOPE, None)
+    # `scope.cls` check: a subclass with its own scope must not take the parent's tag.
+    # `get_origin` is for generic aliases, which union templates don't tag today.
     if scope is not None and scope.rename is not None and scope.cls is (get_origin(typ) or typ):
         return scope.rename
     return typename(typ)
+
+
+def escaped_tag_name(typ: Any) -> str:
+    """
+    `tag_name(typ)` escaped so that it can be put in a double-quoted string literal of the
+    generated code. The class level `rename` can be any string, e.g. one with a quote.
+
+    >>> escaped_tag_name(int)
+    'int'
+    """
+    return json.dumps(tag_name(typ))[1:-1]
 
 
 @dataclass(frozen=True)

@@ -85,7 +85,7 @@ from .core import (
     coerce_object,
     disabled,
     get_transparent_field,
-    tag_name,
+    escaped_tag_name,
     strict,
     fields,
     is_instance,
@@ -824,16 +824,16 @@ def {{func}}(obj, reuse_instances, convert_sets, skip_none=False):
   if is_instance(obj, union_args[{{loop.index0}}]):
   {%- endif %}
     {% if tagging.is_external() and is_taggable(t) %}
-    return {"{{tag_name(t)}}": {{rvalue(arg(t))}}}
+    return {"{{escaped_tag_name(t)}}": {{rvalue(arg(t))}}}
 
     {% elif tagging.is_internal() and is_taggable(t) %}
     res = {{rvalue(arg(t))}}
-    res["{{tagging.tag}}"] = "{{tag_name(t)}}"
+    res["{{tagging.tag}}"] = "{{escaped_tag_name(t)}}"
     return res
 
     {% elif tagging.is_adjacent() and is_taggable(t) %}
     res = {"{{tagging.content}}": {{rvalue(arg(t))}}}
-    res["{{tagging.tag}}"] = "{{tag_name(t)}}"
+    res["{{tagging.tag}}"] = "{{escaped_tag_name(t)}}"
     return res
 
     {% else %}
@@ -983,7 +983,7 @@ def render_union_func(
         arg=lambda x: SeField(x, "obj"),
         rvalue=renderer.render,
         typename=typename,
-        tag_name=tag_name,
+        escaped_tag_name=escaped_tag_name,
     )
 
 
