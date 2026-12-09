@@ -457,3 +457,40 @@ def test_container_of_plain_values() -> None:
     # A list of pairs for a dict is still an error.
     with pytest.raises(SerdeError):
         from_dict(Foo, {**d, "f": [["k", 6]]})
+
+
+def test_container_of_comprehensions() -> None:
+    # The code for the items of these containers has braces: a dict comprehension.
+    # A set can't have dicts.
+    import collections
+    import enum
+
+    from serde import coerce, to_dict
+
+    class K(enum.Enum):
+        A = "a"
+
+    @serde
+    class Inner:
+        i: int
+
+    @serde
+    class Foo:
+        a: list[dict[str, Inner]]
+        c: collections.deque[dict[K, int]]
+        d: tuple[dict[str, Inner], ...]
+        e: dict[str, dict[K, int]]
+
+    foo = Foo(
+        [{"x": Inner(1)}],
+        collections.deque([{K.A: 1}]),
+        ({"y": Inner(2)},),
+        {"z": {K.A: 3}},
+    )
+    assert from_dict(Foo, to_dict(foo)) == foo
+
+    @serde(type_check=coerce)
+    class Coerced:
+        a: list[dict[str, int]]
+
+    assert from_dict(Coerced, {"a": [{"x": "1"}]}) == Coerced([{"x": 1}])
