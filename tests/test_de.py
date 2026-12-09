@@ -316,3 +316,74 @@ def test_from_dict_fast_path() -> None:
     ):
         with pytest.raises(SerdeError):
             f()
+
+
+def test_enum_inline() -> None:
+    # A str or int value in _value2member_map_ of the field's Enum class is looked up
+    # inline. Other values go through deserialize_enum, as before.
+    import enum
+
+    from serde import disabled, from_tuple
+    from serde.json import from_json, to_json
+
+    class Status(enum.Enum):
+        PENDING = "pending"
+        SHIPPED = "shipped"
+
+    class Code(enum.IntEnum):
+        OK = 200
+        NOT_FOUND = 404
+
+    class Perm(enum.Flag):
+        R = 1
+        W = 2
+
+    class Point(enum.Enum):
+        ORIGIN = (0, 0)
+
+    class Fallback(enum.Enum):
+        A = "a"
+
+        @classmethod
+        def _missing_(cls, value: object) -> "Fallback":
+            return cls.A
+
+    @serde(type_check=disabled)
+    class Foo:
+        status: Status
+        statuses: list[Status]
+        by_code: dict[Code, str]
+        code: Code
+        perm: Perm
+        point: Point
+        fallback: Fallback
+
+    d = {
+        "status": "shipped",
+        "statuses": ["pending", "shipped"],
+        "by_code": {200: "ok"},
+        "code": 404,
+        "perm": 3,
+        "point": [0, 0],
+        "fallback": "x",
+    }
+    foo = Foo(
+        Status.SHIPPED,
+        [Status.PENDING, Status.SHIPPED],
+        {Code.OK: "ok"},
+        Code.NOT_FOUND,
+        Perm.R | Perm.W,
+        Point.ORIGIN,
+        Fallback.A,
+    )
+    assert from_dict(Foo, d) == foo
+    assert from_tuple(Foo, tuple(d.values())) == foo
+    # JSON makes an IntEnum dict key a str.
+    assert from_json(Foo, to_json(foo)) == foo
+    # True is 1, a member value of Perm.
+    assert from_dict(Foo, {**d, "perm": True}).perm is Perm.R
+
+    with pytest.raises(SerdeError):
+        from_dict(Foo, {**d, "status": "bad"})
+    with pytest.raises(SerdeError):
+        from_dict(Foo, {**d, "statuses": [["unhashable"]]})

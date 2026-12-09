@@ -8,6 +8,8 @@ import abc
 import itertools
 import collections
 import dataclasses
+import enum
+import re
 import functools
 import typing
 import jinja2
@@ -456,6 +458,25 @@ def is_dataclass_without_de(cls: type[Any]) -> bool:
     if not scope:
         return True
     return FROM_DICT not in scope.funcs
+
+
+# The data of a value in the generated code that can be read more than once: a name
+# such as `v`, or an item such as `data["a"]` or `data[0]`.
+_SIMPLE_DATA = re.compile(r'[A-Za-z_]\w*(\["[^"\\]*"\]|\[\d+\])*')
+
+
+def _is_plain_enum(typ: Any) -> bool:
+    """
+    True if `typ(value)` returns `typ._value2member_map_[value]` for a value that is in
+    it: the Enum class uses the `__call__` and `__new__` of `enum`, which look there
+    first.
+    """
+    return (
+        isinstance(typ, enum.EnumType)
+        and type(typ).__call__ is enum.EnumType.__call__
+        and typ.__new__ is enum.Enum.__new__  # type: ignore[comparison-overlap]
+        and isinstance(getattr(typ, "_value2member_map_", None), dict)
+    )
 
 
 class Deserializer(Generic[T], metaclass=abc.ABCMeta):
@@ -1312,7 +1333,15 @@ class Renderer:
         # member itself. Coercing the value beforehand (e.g. via ``coerce_object``)
         # would eagerly call ``EnumType(value)`` and fail for stringified keys of
         # ``IntEnum``/``IntFlag`` produced by JSON (e.g. ``"1"``).
-        return f"deserialize_enum({typename(arg.type)}, {arg.data})"
+        name = typename(arg.type)
+        d = arg.data
+        call = f"deserialize_enum({name}, {d})"
+        if not _SIMPLE_DATA.fullmatch(d) or not _is_plain_enum(arg.type):
+            return call
+        # The Enum class returns the member in _value2member_map_ for a value that is
+        # there: skip the call. Only str and int values, which are hashable.
+        m = f"{name}._value2member_map_"
+        return f"({m}[{d}] if {d}.__class__ in (str, int) and {d} in {m} else {call})"
 
     def primitive(self, arg: DeField[Any], suppress_coerce: bool = False) -> str:
         """
