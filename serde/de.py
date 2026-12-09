@@ -1380,23 +1380,40 @@ class Renderer:
         func_name = union_func_name(UNION_DE_PREFIX, type_args(arg.type))
         # The union function is defined in the same globals, so call it by name
         # instead of looking it up in serde_scope.funcs for every value.
-        return (
+        call = (
             f"{func_name}("
             "cls=cls, "
             f"data={arg.data}, "
             "reuse_instances=reuse_instances, "
             "deserialize_numbers=deserialize_numbers)"
         )
+        types = _plain_union_types(self.cls, type_args(arg.type))
+        if types is None or not _SIMPLE_DATA.fullmatch(arg.data):
+            return call
+        # The union function returns a value of one of these classes as is: skip the call.
+        d = arg.data
+        return f"({d} if {d}.__class__ in ({', '.join(types)},) else {call})"
 
     def literal(self, arg: DeField[Any]) -> str:
-        func_name = literal_func_name(type_args(arg.type))
-        return (
-            f"serde_scope.funcs['{func_name}']("
+        literal_args: Sequence[Any] = type_args(arg.type)
+        func_name = literal_func_name(literal_args)
+        # The literal function is defined in the same globals, so call it by name
+        # instead of looking it up in serde_scope.funcs for every value.
+        call = (
+            f"{func_name}("
             "cls=cls, "
             f"data={arg.data}, "
             "reuse_instances=reuse_instances, "
             "deserialize_numbers=deserialize_numbers)"
         )
+        if not _SIMPLE_DATA.fullmatch(arg.data) or not all(
+            type(a) in _PLAIN_LITERAL_TYPES for a in literal_args
+        ):
+            return call
+        # The literal function returns the value if it is `in` these values, else raises.
+        d = arg.data
+        values = ", ".join(repr(a) for a in literal_args)
+        return f"({d} if {d} in ({values},) else {call})"
 
     def default(self, arg: DeField[Any], code: str) -> str:
         """
@@ -1834,27 +1851,51 @@ def render_from_dict(
     return res
 
 
+# Literal values whose `repr` is the code for the same value.
+_PLAIN_LITERAL_TYPES = (str, int, bool, type(None))
+
+
+def _union_member_arg(t: Any) -> DeField[Any]:
+    return DeField(t, datavar="fake_dict", name="fake_key")
+
+
+def _is_passthrough(cls: Any, t: Any) -> bool:
+    """
+    A primitive member of a Union, like `int` or `str`, whose value is used as is. Then
+    `isinstance(data, t)` is the whole check, the same as the general code gives.
+    """
+    renderer = Renderer(FROM_DICT, cls=cls, suppress_coerce=True)
+    return (
+        not Tagging.is_taggable(t)
+        and is_primitive(t)
+        and is_plain_class(t)
+        and renderer.render(_union_member_arg(t)) == 'fake_dict["fake_key"]'
+    )
+
+
+def _plain_union_types(cls: Any, union_args: Sequence[Any]) -> list[str] | None:
+    """
+    The names of the members of a Union if every member is `int`, `str` or `bool`
+    and passthrough: the union function then returns a value of one of these classes
+    as is.
+    """
+    if not union_args or not all(
+        t in (int, str, bool) and _is_passthrough(cls, t) for t in union_args
+    ):
+        return None
+    return [typename(t) for t in union_args]
+
+
 def render_union_func(
     cls: type[Any], union_args: Sequence[type[Any]], tagging: Tagging = DefaultTagging
 ) -> str:
     union_name = f"Union[{', '.join([typename(a) for a in union_args])}]"
 
     renderer = Renderer(FROM_DICT, cls=cls, suppress_coerce=True)
-
-    def arg(t: Any) -> DeField[Any]:
-        return DeField(t, datavar="fake_dict", name="fake_key")
+    arg = _union_member_arg
 
     def is_passthrough(t: Any) -> bool:
-        """
-        A primitive member like `int` or `str`, whose value is used as is. Then
-        `isinstance(data, t)` is the whole check, the same as the general code gives.
-        """
-        return (
-            not Tagging.is_taggable(t)
-            and is_primitive(t)
-            and is_plain_class(t)
-            and renderer.render(arg(t)) == 'fake_dict["fake_key"]'
-        )
+        return _is_passthrough(cls, t)
 
     return jinja2_env.get_template("union").render(
         func=union_func_name(UNION_DE_PREFIX, union_args),
