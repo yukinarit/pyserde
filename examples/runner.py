@@ -1,4 +1,5 @@
 import sys
+import traceback
 import typing
 
 if sys.version_info[:3] < (3, 12, 0):
@@ -158,4 +159,5 @@ if __name__ == "__main__":
         print("-----------------")
         print("all examples completed successfully!")
     except Exception:
+        traceback.print_exc()
         sys.exit(1)
