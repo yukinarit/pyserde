@@ -39,6 +39,7 @@ from .compat import (
     is_bare_list,
     is_bare_opt,
     is_bare_set,
+    is_frozen_set,
     is_bare_tuple,
     is_class_var,
     is_counter,
@@ -1184,13 +1185,15 @@ class Renderer:
             earg = arg[0]
             earg.name = "v"
             rvalue = self.render(earg)
+            # A frozenset stays a frozenset: it may be an item of a set.
+            ctor = "frozenset" if is_frozen_set(arg.type) else "set"
             if rvalue == "v":
-                return f"list({arg.varname}) if convert_sets else set({arg.varname})"
+                return f"list({arg.varname}) if convert_sets else {ctor}({arg.varname})"
             comp = (
                 f"[{rvalue} for v in {arg.varname}] "
-                f"if convert_sets else set({rvalue} for v in {arg.varname})"
+                f"if convert_sets else {ctor}({rvalue} for v in {arg.varname})"
             )
-            copy = f"(list({arg.varname}) if convert_sets else set({arg.varname}))"
+            copy = f"(list({arg.varname}) if convert_sets else {ctor}({arg.varname}))"
             return self._copy_plain_union(earg, rvalue, arg.varname, copy, f"({comp})")
 
     def deque(self, arg: SeField[Any]) -> str:
