@@ -9,11 +9,9 @@ import serde
 
 from .common import (
     all_formats,
-    format_dict,
-    format_json,
-    format_msgpack,
-    format_tuple,
-    format_yaml,
+    format_pickle,
+    format_toml,
+    formats_except,
     opt_case,
     opt_case_ids,
 )
@@ -155,9 +153,7 @@ def test_tuple(se: Any, de: Any, opt: Any) -> None:
         assert p == de(LitNestedPrituple, se(p))
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_tuple + format_json + format_msgpack + format_yaml)
-)
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
 def test_list_literals(se: Any, de: Any) -> None:
     p = [PRI, PRI]
     assert p == de(listLiterals, se(p))
@@ -166,9 +162,7 @@ def test_list_literals(se: Any, de: Any) -> None:
     assert p == de(listLiterals, se(p))
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_tuple + format_json + format_msgpack + format_yaml)
-)
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
 def test_dict_literals(se: Any, de: Any) -> None:
     p = {"1": PRI, "2": PRI}
     assert p == de(DictLiterals, se(p))

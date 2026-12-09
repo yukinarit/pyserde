@@ -94,6 +94,10 @@ packages = ["serde"]
 target-version = ["py311"]
 line-length = 100
 
+[tool.pytest.ini_options]
+addopts = "-v -ra --strict-markers"
+xfail_strict = true
+
 [tool.pyright]
 include = [
   "examples",

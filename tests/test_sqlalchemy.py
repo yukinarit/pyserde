@@ -9,14 +9,9 @@ from .common import (
     opt_case,
     opt_case_ids,
     FormatFuncs,
-    format_dict,
-    format_tuple,
-    format_json,
-    format_msgpack,
-    format_yaml,
-    format_pickle,
     format_toml,
     all_formats,
+    formats_except,
 )
 
 sa = pytest.importorskip("sqlalchemy", "2.0.0")
@@ -26,9 +21,7 @@ log = logging.getLogger("test")
 
 serde.init(True)
 
-all_except_toml: FormatFuncs = (
-    format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle
-)
+all_except_toml: FormatFuncs = formats_except(format_toml)
 
 
 @pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
