@@ -92,6 +92,7 @@ from .core import (
     logger,
     union_func_name,
     GLOBAL_CLASS_SERIALIZER,
+    JSON_PASSTHROUGH_CHECKS,
 )
 
 # Lazy numpy imports to improve startup time
@@ -266,6 +267,15 @@ def serialize(
             )
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
+        scope.se_plain = (
+            rename_all is None
+            and serializer is None
+            and class_serializer is None
+            and not type_check.is_coerce()
+            and not serialize_class_var
+            and not transparent
+        )
+        JSON_PASSTHROUGH_CHECKS.clear()
 
         class_serializers: list[ClassSerializer] = list(
             itertools.chain(GLOBAL_CLASS_SERIALIZER, [class_serializer] if class_serializer else [])
