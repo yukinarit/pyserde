@@ -313,6 +313,8 @@ def deserialize(
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
         if rename is not None:
+            if not isinstance(rename, str):
+                raise SerdeError(f"rename of {cls.__name__} must be a str, got {rename!r}")
             scope.rename = rename
 
         class_deserializers: list[ClassDeserializer] = list(

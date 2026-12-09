@@ -863,6 +863,18 @@ def test_tagging_with_renamed_class_special_characters(tag: str) -> None:
     assert from_dict(Adjacent, {"a": {"type": tag, "content": {"v": 1}}}) == Adjacent(Special(1))
 
 
+@pytest.mark.parametrize("decorator", ["serde", "serialize", "deserialize"])
+def test_rename_must_be_str(decorator: str) -> None:
+    import serde as serde_module
+
+    deco = getattr(serde_module, decorator)
+    with pytest.raises(SerdeError, match="rename of Foo must be a str, got 123"):
+
+        @deco(rename=123)
+        class Foo:
+            v: int
+
+
 def test_untagged() -> None:
     from serde import Untagged
 

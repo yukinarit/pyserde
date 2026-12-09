@@ -279,6 +279,8 @@ def serialize(
         )
         JSON_PASSTHROUGH_CHECKS.clear()
         if rename is not None:
+            if not isinstance(rename, str):
+                raise SerdeError(f"rename of {cls.__name__} must be a str, got {rename!r}")
             scope.rename = rename
 
         class_serializers: list[ClassSerializer] = list(
