@@ -1851,10 +1851,6 @@ def render_from_dict(
     return res
 
 
-# The data of a value in the generated code that can be read more than once: a name
-# such as `v`, or an item such as `data["a"]` or `data[0]`.
-_SIMPLE_DATA = re.compile(r'[A-Za-z_]\w*(\["[^"\\]*"\]|\[\d+\])*')
-
 # Literal values whose `repr` is the code for the same value.
 _PLAIN_LITERAL_TYPES = (str, int, bool, type(None))
 
