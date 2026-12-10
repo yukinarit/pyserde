@@ -11,6 +11,7 @@ import dataclasses
 import enum
 import re
 import functools
+import inspect
 import typing
 import jinja2
 from collections.abc import Callable, Sequence, Iterable, Mapping
@@ -55,6 +56,7 @@ from .compat import (
     is_list,
     is_literal,
     is_none,
+    is_bare_opt,
     is_opt,
     is_ordered_dict,
     is_primitive,
@@ -345,6 +347,10 @@ def deserialize(
         g["BeartypeCallHintParamViolation"] = BeartypeCallHintParamViolation
         g["is_bearable"] = is_bearable
         g["_Mapping"] = Mapping
+        init_check = _init_check(cls) if type_check.is_strict() else None
+        if init_check is not None:
+            g["serde_init_cls"] = cls
+            g["serde_checked_init"], g["serde_raw_init"], g["serde_init_types"] = init_check
         if deserializer:
             g["serde_legacy_custom_class_deserializer"] = functools.partial(
                 serde_legacy_custom_class_deserializer, custom=deserializer
@@ -400,7 +406,13 @@ def deserialize(
         add_func(
             scope,
             FROM_ITER,
-            render_from_iter(cls, deserializer, type_check, class_deserializer=class_deserializer),
+            render_from_iter(
+                cls,
+                deserializer,
+                type_check,
+                class_deserializer=class_deserializer,
+                init_check=init_check is not None,
+            ),
             g,
         )
         add_func(
@@ -413,6 +425,7 @@ def deserialize(
                 type_check,
                 class_deserializer=class_deserializer,
                 deny_unknown_fields=deny_unknown_fields,
+                init_check=init_check is not None,
             ),
             g,
         )
@@ -477,6 +490,58 @@ def _is_plain_enum(typ: Any) -> bool:
         and typ.__new__ is enum.Enum.__new__  # type: ignore[comparison-overlap]
         and isinstance(getattr(typ, "_value2member_map_", None), dict)
     )
+
+
+_INIT_CHECK_TYPES = (int, str, float, bool)
+
+
+def _isinstance_hint(typ: Any) -> Any:
+    """
+    The class (or tuple of classes) for `isinstance` that beartype checks a value of the
+    type hint `typ` against, if its check is only `isinstance`. Otherwise None.
+    """
+    try:
+        if typ in _INIT_CHECK_TYPES:
+            return typ
+    except TypeError:  # an unhashable type hint
+        return None
+    if is_opt(typ) and not is_bare_opt(typ):
+        inner = _isinstance_hint(type_args(typ)[0])
+        return (inner, type(None)) if isinstance(inner, type) else None
+    if isinstance(typ, type) and (is_enum(typ) or dataclasses.is_dataclass(typ)):
+        return typ
+    return None
+
+
+def _init_check(cls: type[Any]) -> tuple[Any, Any, tuple[Any, ...]] | None:
+    """
+    For the inline type check in the generated from_dict and from_iter: the __init__ of
+    `cls` that beartype checks, the __init__ it wraps, and the `isinstance` classes of its
+    parameters in the order of the fields. None if beartype checks a parameter with more
+    than `isinstance`, or if `cls` is not built with `object.__new__` and `__init__`.
+    """
+    checked_init = cls.__dict__.get("__init__")
+    raw_init = getattr(checked_init, "__wrapped__", None)
+    if raw_init is None or hasattr(raw_init, "__wrapped__"):
+        return None
+    if (
+        type(cls).__call__ is not type.__call__
+        or cls.__new__ is not object.__new__  # type: ignore[comparison-overlap]
+    ):
+        return None
+    params = list(inspect.signature(raw_init).parameters.values())[1:]
+    fields = list(filter(renderable, defields(cls)))
+    if [p.name for p in params] != [f.name for f in fields]:
+        return None
+    types = []
+    for param, f in zip(params, fields, strict=True):
+        if param.kind not in (param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY):
+            return None
+        hint = _isinstance_hint(f.type)
+        if hint is None:
+            return None
+        types.append(hint)
+    return checked_init, raw_init, tuple(types)
 
 
 class Deserializer(Generic[T], metaclass=abc.ABCMeta):
@@ -1522,6 +1587,27 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% endfor %}
 
   try:
+  {% if init_check %}
+    # The checks of beartype on __init__, inline: build the object with the __init__
+    # that beartype wraps. A value that fails a check goes through cls() below, so
+    # beartype raises its error as before.
+    if (cls is serde_init_cls and cls.__init__ is serde_checked_init
+        {% for f in fields %}
+        and isinstance(__{{f.name}}, serde_init_types[{{loop.index0}}])
+        {% endfor %}
+    ):
+      obj = object.__new__(cls)
+      serde_raw_init(obj,
+      {% for f in fields %}
+      {%- if false %}
+      {{f.name}}=__{{f.name}},
+      {% else %}
+      __{{f.name}},
+      {% endif -%}
+      {% endfor %}
+      )
+      return obj
+  {% endif %}
     return cls(
       {% for f in fields %}
       __{{f.name}},
@@ -1612,6 +1698,27 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% endfor %}
 
   try:
+  {% if init_check %}
+    # The checks of beartype on __init__, inline: build the object with the __init__
+    # that beartype wraps. A value that fails a check goes through cls() below, so
+    # beartype raises its error as before.
+    if (cls is serde_init_cls and cls.__init__ is serde_checked_init
+        {% for f in fields %}
+        and isinstance(__{{f.name}}, serde_init_types[{{loop.index0}}])
+        {% endfor %}
+    ):
+      obj = object.__new__(cls)
+      serde_raw_init(obj,
+      {% for f in fields %}
+      {%- if f.kw_only %}
+      {{f.name}}=__{{f.name}},
+      {% else %}
+      __{{f.name}},
+      {% endif -%}
+      {% endfor %}
+      )
+      return obj
+  {% endif %}
     return cls(
     {% for f in fields %}
     {% if f.kw_only %}
@@ -1721,6 +1828,7 @@ def render_from_iter(
     legacy_class_deserializer: DeserializeFunc | None = None,
     type_check: TypeCheck = strict,
     class_deserializer: ClassDeserializer | None = None,
+    init_check: bool = False,
 ) -> str:
     renderer = Renderer(
         FROM_ITER,
@@ -1752,6 +1860,7 @@ def render_from_iter(
             cls_type_vars=get_type_var_names(cls),
             rvalue=renderer.render,
             arg=to_iter_arg,
+            init_check=init_check and not any(f.kw_only for f in fields),
         )
 
     if renderer.import_numpy:
@@ -1813,6 +1922,7 @@ def render_from_dict(
     type_check: TypeCheck = strict,
     class_deserializer: ClassDeserializer | None = None,
     deny_unknown_fields: bool = False,
+    init_check: bool = False,
 ) -> str:
     renderer = Renderer(
         FROM_DICT,
@@ -1874,6 +1984,7 @@ def render_from_dict(
             has_flatten_dict=has_flatten_dict,
             is_flatten_dict=is_flatten_dict,
             flattened_dataclass_child_scopes=flattened_dataclass_child_scopes,
+            init_check=init_check,
         )
 
     if renderer.import_numpy:
