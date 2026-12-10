@@ -850,6 +850,33 @@ def test_flatten_inner_rename_all(se: Any, de: Any) -> None:
     assert from_dict(AliasedOuter, {"vu": 7}) == AliasedOuter(Aliased(7))
     assert from_dict(AliasedOuter, {}) == AliasedOuter(Aliased(0))
 
+    @serde(rename_all="camelcase", deny_unknown_fields=True)
+    class OuterWithPlain:
+        a_b: int
+        plain: Plain = field(flatten=True)
+
+    outer_plain = OuterWithPlain(1, Plain(3))
+    assert to_dict(outer_plain) == {"aB": 1, "z_w": 3}
+    assert de(OuterWithPlain, se(outer_plain)) == outer_plain
+
+    @serde(rename_all="pascalcase")
+    class Deep:
+        d_e: int
+
+    @serde(rename_all="camelcase")
+    class Mid:
+        m_n: int
+        deep: Deep = field(flatten=True)
+
+    @serde(deny_unknown_fields=True)
+    class Top:
+        t_u: int
+        mid: Mid = field(flatten=True)
+
+    top = Top(1, Mid(2, Deep(3)))
+    assert to_dict(top) == {"t_u": 1, "mN": 2, "DE": 3}
+    assert de(Top, se(top)) == top
+
 
 @pytest.mark.parametrize("se,de", all_formats)
 def test_flatten_generic_undecorated_literal(se: Any, de: Any) -> None:
