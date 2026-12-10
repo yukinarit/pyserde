@@ -286,6 +286,12 @@ class Scope:
     transparent: bool = False
     """If True, serialize/deserialize as the single inner field (serde-rs `transparent`)."""
 
+    se_rename_all: str | None = None
+    """ rename_all of serialize, also used when the class is flattened into another class """
+
+    de_rename_all: str | None = None
+    """ rename_all of deserialize, also used when the class is flattened into another class """
+
     se_plain: bool = False
     """ True when no class-level option of serialize changes the output of to_dict, so
     the output depends only on the fields (see serde.passthrough) """

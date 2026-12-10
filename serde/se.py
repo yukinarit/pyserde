@@ -267,6 +267,7 @@ def serialize(
             )
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
+        scope.se_rename_all = rename_all
         scope.se_plain = (
             rename_all is None
             and serializer is None
@@ -1014,9 +1015,11 @@ class LRenderer:
         """
         cls = get_dataclass_type(arg.type)
         assert cls is not None
+        # The fields are named by the rename_all of their own class, as from_dict reads them
+        lrenderer = LRenderer(getattr(cls, SERDE_SCOPE).se_rename_all, self.serialize_class_var)
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            flattened.append(self.render(f))
+            flattened.append(lrenderer.render(f))
         return ", ".join(flattened)
 
 
