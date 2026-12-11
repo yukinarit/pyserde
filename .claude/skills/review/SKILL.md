@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review a pyserde change (the current branch, or a PR number or URL). Find out what the PR does and add a label, check CI, find missing tests, find bugs, and post the review as a PR comment. Approve and merge Dependabot PRs when all checks pass. Use when the user asks to review a branch or PR in pyserde, check CI, or check tests for a change.
+description: Review a pyserde change (the current branch, or a PR number or URL). Find out what the PR does and add a label, check CI, find missing tests, find bugs, and post the review as a PR comment. When the PR has new commits since the last automated review, review it again and say what changed. Approve and merge Dependabot PRs when all checks pass. Use when the user asks to review or re-review a branch or PR in pyserde, check CI, or check tests for a change.
 ---
 
 # pyserde review
@@ -26,6 +26,33 @@ Write the report in simple English. Use short sentences and common words. Many r
   - For a PR: `gh pr diff <n>`
   - For a local branch: `git diff main...HEAD`, and `git diff HEAD` for changes that are not committed yet.
 - List the changed files with `--name-only`. Group them: `serde/`, `tests/`, `examples/`, `docs/`, and config (`.github/`, `pyproject.toml`, `uv.lock`, `.pre-commit-config.yaml`).
+- For a PR, get the head commit: `gh pr view <n> --json headRefOid`. Then check for an earlier review (see below).
+
+### Check for an earlier review
+
+Find the last automated review on the PR:
+
+```
+gh api repos/yukinarit/pyserde/issues/<n>/comments --paginate \
+  --jq '.[] | select(.body | startswith("## Automated review"))
+        | {id, html_url, created_at, sha: (.body | capture("reviewed-sha: (?<s>[0-9a-f]+)").s? // null)}' \
+  | tail -1
+```
+
+(`--paginate` runs the `--jq` filter on each page, so take the last line with `tail -1`.) Each review ends with a hidden line `<!-- reviewed-sha: <sha> -->`, the head commit it reviewed (see step 7). `sha` is that SHA, or `null` for an old review without the line. Read the whole comment with `gh api repos/yukinarit/pyserde/issues/comments/<id> --jq .body`.
+
+- **No earlier review.** Do a normal review.
+- **Same SHA as the head now.** The PR has not changed. If the user asked for a review again (for example, after this skill changed), do a full review and update that comment in step 7. If this skill was called by another skill, like `chore`, write "No new commits since the last review: <comment URL>" and stop.
+- **A different SHA.** The PR was updated. Do a full review, so the report still makes sense alone. Also find what changed since the last review:
+  1. Fetch the old commit: `git fetch origin <old-sha>`. GitHub keeps it even after a force push. If the fetch fails, skip this part and say so in the report.
+  2. If the old commit is in the new branch (`git merge-base --is-ancestor <old-sha> pr-<n>`), the author added commits. Use `git diff <old-sha> pr-<n>`.
+  3. If not, the branch was rebased or force pushed. Compare the two versions of the PR, so changes on `main` don't show up as PR changes:
+     ```
+     git range-diff $(git merge-base origin/main <old-sha>)..<old-sha> $(git merge-base origin/main pr-<n>)..pr-<n>
+     ```
+  4. Go through the "Missing tests" and "Issues" of the last review. For each one, decide: fixed, still open, or no longer applies. Check it in the code. Don't trust the commit message.
+  5. Put the result in the "Changes since the last review" section of the report (step 6).
+- **An old review with no `reviewed-sha` line.** You can't know which commit it reviewed. If the last commit of the PR (`gh pr view <n> --json commits --jq '.commits[-1].committedDate'`) is newer than the comment's `created_at`, treat it as a different SHA: do a full review, and still check the items of the last review (point 4 above), but skip the diff (points 1 to 3). If not, treat it as the same SHA.
 
 To run code from a PR, check it out in a git worktree in the scratchpad: `git fetch origin pull/<n>/head:pr-<n>` and then `git worktree add <dir> pr-<n>`. This keeps the user's branch as it is. Remove the worktree and the branch when you are done. `uv run` can change `uv.lock`. If it does, restore the file with `git checkout -- uv.lock`.
 
@@ -177,7 +204,21 @@ Don't only repeat the PR description. Reproduce the bug on `main` and confirm th
 
 The example code must be short and complete, so a reader can copy it and run it. Run it yourself on `main` and on the PR, and paste the real output. Don't guess the output.
 
+If this is a re-review (step 1), start with a "Changes since the last review" section. It tells readers who already read the last review what is new.
+
 ````
+## Changes since the last review
+(Only for a re-review.) Last review: <comment URL>, at <old-sha, 7 chars>. Now at <new-sha, 7 chars>.
+
+<one or two sentences: what the new commits do>
+
+| Item from the last review | Status |
+|---|---|
+| Missing test: serde/de.py:123 — <behavior> | ✅ added in tests/test_de.py |
+| Issue: serde/se.py:45 — <bug> | ❌ still open |
+
+New problems from the new commits are in "Missing tests" and "Issues" below, marked "(new)".
+
 ## What this PR does
 (Not for bug fixes.) <one or two sentences>
 
@@ -239,12 +280,16 @@ Keep the "Generated code" section last, and keep the diff folded in `<details>`,
 
 If you are reviewing a PR (the user gave a PR number or URL, or the current branch has an open PR), post the report as a PR comment:
 
-1. Write the report to a file in the scratchpad. Start it with a `## Automated review` heading. Make line references links to the PR's head commit, like `https://github.com/yukinarit/pyserde/blob/<head-sha>/serde/de.py#L123`. Get the SHA with `gh pr view <n> --json headRefOid`.
-2. Post it with `gh pr comment <n> --body-file <file>`.
-   - Look for a comment from an earlier review. Search for the heading in `gh pr view <n> --comments`.
-   - If your last comment on the PR is that review, update it with `gh pr comment <n> --edit-last --body-file <file>`.
-   - If not, post a new comment.
-3. In your reply, give the comment URL and a short summary.
+1. Write the report to a file in the scratchpad. Start it with a `## Automated review` heading. Other skills find reviews by this heading, so don't change it. Make line references links to the PR's head commit, like `https://github.com/yukinarit/pyserde/blob/<head-sha>/serde/de.py#L123`. Get the SHA with `gh pr view <n> --json headRefOid`.
+2. End the report with this hidden line, with the full head SHA that you reviewed:
+   ```
+   <!-- reviewed-sha: <head-sha> -->
+   ```
+   Check the head again just before you post. If it changed during the review, the PR got new commits. Review the new commits too before you post.
+3. Post it. Use the earlier review that you found in step 1:
+   - **No earlier review, or the head changed since it:** post a new comment with `gh pr comment <n> --body-file <file>`. A new comment notifies the author, and the old review stays as a record.
+   - **Same head as the earlier review:** update that comment in place. Use `gh pr comment <n> --edit-last --body-file <file>` if it is the last comment from the account you post with. If not, use `gh api -X PATCH repos/yukinarit/pyserde/issues/comments/<id> -F body=@<file>`. You can only edit your own comments. If the earlier review is from another account, post a new comment.
+4. In your reply, give the comment URL and a short summary. For a re-review, also say what changed since the last review.
 
 **GitHub account.** Anyone can comment on a PR. Adding labels, approving, and merging need access to the repo. Before you do these, check the access of the active `gh` account:
 
