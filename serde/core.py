@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import functools
+import json
 import logging
 import re
 import casefy
@@ -289,6 +290,8 @@ class Scope:
     se_plain: bool = False
     """ True when no class-level option of serialize changes the output of to_dict, so
     the output depends only on the fields (see serde.passthrough) """
+    rename: str | None = None
+    """Name used as the union tag instead of the class name (serde-rs container `rename`)."""
 
     def __repr__(self) -> str:
         res: list[str] = []
@@ -987,6 +990,30 @@ def literal_func_name(literal_args: Sequence[Any]) -> str:
         "_",
         f"{LITERAL_DE_PREFIX}_{'_'.join(f'{a}_{typename(type(a))}' for a in literal_args)}",
     )
+
+
+def tag_name(typ: Any) -> str:
+    """
+    Get the tag value used for `typ` when (de)serializing a tagged union. This is the
+    class level `rename` if specified, otherwise the type name.
+    """
+    scope: Scope | None = getattr(typ, SERDE_SCOPE, None)
+    # `scope.cls` check: a subclass with its own scope must not take the parent's tag.
+    # `get_origin` is for generic aliases, which union templates don't tag today.
+    if scope is not None and scope.rename is not None and scope.cls is (get_origin(typ) or typ):
+        return scope.rename
+    return typename(typ)
+
+
+def escaped_tag_name(typ: Any) -> str:
+    """
+    `tag_name(typ)` escaped so that it can be put in a double-quoted string literal of the
+    generated code. The class level `rename` can be any string, e.g. one with a quote.
+
+    >>> escaped_tag_name(int)
+    'int'
+    """
+    return json.dumps(tag_name(typ))[1:-1]
 
 
 @dataclass(frozen=True)

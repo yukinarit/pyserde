@@ -94,6 +94,7 @@ from .core import (
     deserialize_enum,
     strict,
     get_transparent_field,
+    escaped_tag_name,
     has_default,
     has_default_factory,
     ensure,
@@ -256,6 +257,7 @@ def deserialize(
     class_deserializer: ClassDeserializer | None = None,
     deny_unknown_fields: bool = False,
     transparent: bool = False,
+    rename: str | None = None,
     **kwargs: Any,
 ) -> type[T]:
     """
@@ -312,6 +314,8 @@ def deserialize(
             )
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
+        if rename is not None:
+            scope.rename = rename
 
         class_deserializers: list[ClassDeserializer] = list(
             itertools.chain(
@@ -1774,12 +1778,13 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   try:
     # create fake dict so we can reuse the normal render function
     {% if tagging.is_external() and is_taggable(t)  %}
-    ensure("{{typename(t)}}" in data , "'{{typename(t)}}' key is not present")
-    fake_dict = {"fake_key": data["{{typename(t)}}"]}
+    ensure("{{escaped_tag_name(t)}}" in data , "'{{escaped_tag_name(t)}}' key is not present")
+    fake_dict = {"fake_key": data["{{escaped_tag_name(t)}}"]}
 
     {% elif tagging.is_internal() and is_taggable(t) %}
     ensure("{{tagging.tag}}" in data , "'{{tagging.tag}}' key is not present")
-    ensure("{{typename(t)}}" == data["{{tagging.tag}}"], "tag '{{typename(t)}}' isn't found")
+    ensure("{{escaped_tag_name(t)}}" == data["{{tagging.tag}}"],
+           "tag '{{escaped_tag_name(t)}}' isn't found")
     # Drop the injected tag key so member classes with deny_unknown_fields
     # do not treat it as an unknown field.
     fake_dict = {"fake_key": {k: v for k, v in data.items() if k != "{{tagging.tag}}"}}
@@ -1787,7 +1792,8 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     {% elif tagging.is_adjacent() and is_taggable(t) %}
     ensure("{{tagging.tag}}" in data , "'{{tagging.tag}}' key is not present")
     ensure("{{tagging.content}}" in data , "'{{tagging.content}}' key is not present")
-    ensure("{{typename(t)}}" == data["{{tagging.tag}}"], "tag '{{typename(t)}}' isn't found")
+    ensure("{{escaped_tag_name(t)}}" == data["{{tagging.tag}}"],
+           "tag '{{escaped_tag_name(t)}}' isn't found")
     fake_dict = {"fake_key": data["{{tagging.content}}"]}
 
     {% else %}
@@ -2055,6 +2061,7 @@ def render_union_func(
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
+        escaped_tag_name=escaped_tag_name,
     )
 
 

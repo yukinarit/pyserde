@@ -85,6 +85,7 @@ from .core import (
     coerce_object,
     disabled,
     get_transparent_field,
+    escaped_tag_name,
     strict,
     fields,
     is_instance,
@@ -216,6 +217,7 @@ def serialize(
     serialize_class_var: bool = False,
     transparent: bool = False,
     class_serializer: ClassSerializer | None = None,
+    rename: str | None = None,
     **kwargs: Any,
 ) -> type[T]:
     """
@@ -276,6 +278,8 @@ def serialize(
             and not transparent
         )
         JSON_PASSTHROUGH_CHECKS.clear()
+        if rename is not None:
+            scope.rename = rename
 
         class_serializers: list[ClassSerializer] = list(
             itertools.chain(GLOBAL_CLASS_SERIALIZER, [class_serializer] if class_serializer else [])
@@ -820,16 +824,16 @@ def {{func}}(obj, reuse_instances, convert_sets, skip_none=False):
   if is_instance(obj, union_args[{{loop.index0}}]):
   {%- endif %}
     {% if tagging.is_external() and is_taggable(t) %}
-    return {"{{typename(t)}}": {{rvalue(arg(t))}}}
+    return {"{{escaped_tag_name(t)}}": {{rvalue(arg(t))}}}
 
     {% elif tagging.is_internal() and is_taggable(t) %}
     res = {{rvalue(arg(t))}}
-    res["{{tagging.tag}}"] = "{{typename(t)}}"
+    res["{{tagging.tag}}"] = "{{escaped_tag_name(t)}}"
     return res
 
     {% elif tagging.is_adjacent() and is_taggable(t) %}
     res = {"{{tagging.content}}": {{rvalue(arg(t))}}}
-    res["{{tagging.tag}}"] = "{{typename(t)}}"
+    res["{{tagging.tag}}"] = "{{escaped_tag_name(t)}}"
     return res
 
     {% else %}
@@ -979,6 +983,7 @@ def render_union_func(
         arg=lambda x: SeField(x, "obj"),
         rvalue=renderer.render,
         typename=typename,
+        escaped_tag_name=escaped_tag_name,
     )
 
 
