@@ -14,7 +14,7 @@ from uuid import UUID
 
 import data
 from data import Status
-from dataclasses_class import OBJECTS, ns
+from dataclasses_class import ns
 from runner import Runner
 
 # Primitive
@@ -420,6 +420,39 @@ def stdlib_from(d: dict[str, Any]) -> Any:
     )
 
 
+# Literal
+
+
+def _check(v: Any, allowed: tuple[Any, ...]) -> Any:
+    if v not in allowed:
+        raise ValueError(f"{v!r} is not one of {allowed}")
+    return v
+
+
+def literals_dict(o: Any) -> dict[str, Any]:
+    return {
+        "level": o.level,
+        "code": o.code,
+        "levels": list(o.levels),
+        "codes": list(o.codes),
+        "by_name": dict(o.by_name),
+    }
+
+
+def literals_tuple(o: Any) -> tuple[Any, ...]:
+    return (o.level, o.code, list(o.levels), list(o.codes), dict(o.by_name))
+
+
+def literals_from(d: dict[str, Any]) -> Any:
+    return ns.Literals(
+        _check(d["level"], data.LEVELS),
+        _check(d["code"], data.CODES),
+        [_check(v, data.LEVELS) for v in d["levels"]],
+        [_check(v, data.CODES) for v in d["codes"]],
+        {k: _check(v, data.LEVELS) for k, v in d["by_name"].items()},
+    )
+
+
 # Shape: (to dict, to tuple, from dict)
 FUNCS = {
     "primitive": (primitive_dict, primitive_tuple, primitive_from),
@@ -435,6 +468,7 @@ FUNCS = {
     "class-union": (pets_dict, pets_tuple, pets_from),
     "set-deque": (set_deque_dict, set_deque_tuple, set_deque_from),
     "stdlib-types": (stdlib_dict, stdlib_tuple, stdlib_from),
+    "literal": (literals_dict, literals_tuple, literals_from),
 }
 
 
@@ -447,7 +481,9 @@ def de(from_dict: Any, s: str) -> Any:
 
 
 def new(shape: str) -> Runner:
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     to_dict, to_tuple, from_dict = FUNCS[shape]
     return Runner(
         "raw",

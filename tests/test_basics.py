@@ -28,12 +28,13 @@ from .common import (
     format_dict,
     format_json,
     format_msgpack,
-    format_pickle,
     format_toml,
     format_tuple,
     format_yaml,
+    formats_except,
     opt_case,
     opt_case_ids,
+    type_format_params,
     type_ids,
     types,
 )
@@ -43,14 +44,10 @@ log = logging.getLogger("test")
 serde.init(True)
 
 
-@pytest.mark.parametrize("t,T,f", types, ids=type_ids())
+@pytest.mark.parametrize("t,T,se,de", type_format_params())
 @pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
-@pytest.mark.parametrize("se,de", all_formats)
-def test_simple(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
+def test_simple(se: Any, de: Any, opt: Any, t: Any, T: Any) -> None:
     log.info(f"Running test with se={se.__name__} de={de.__name__} opts={opt}")
-
-    if f(se, de, opt):
-        return
 
     @serde.serde(**opt)
     class C:
@@ -61,13 +58,9 @@ def test_simple(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
     assert c == de(C, se(c))
 
 
-@pytest.mark.parametrize("t,T,f", types, ids=type_ids())
+@pytest.mark.parametrize("t,T,se,de", type_format_params())
 @pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
-@pytest.mark.parametrize("se,de", all_formats)
-def test_nested(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
-    if f(se, de, opt):
-        return
-
+def test_nested(se: Any, de: Any, opt: Any, t: Any, T: Any) -> None:
     @serde.serde(**opt)
     class Nested:
         t: T
@@ -80,13 +73,9 @@ def test_nested(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
     assert c == de(C, se(c))
 
 
-@pytest.mark.parametrize("t,T,f", types, ids=type_ids())
+@pytest.mark.parametrize("t,T,se,de", type_format_params(formats_except(format_toml)))
 @pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
-@pytest.mark.parametrize(
-    "se,de",
-    (format_dict + format_json + format_yaml + format_msgpack + format_pickle + format_tuple),
-)
-def test_without_dataclass(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
+def test_without_dataclass(se: Any, de: Any, opt: Any, t: Any, T: Any) -> None:
     assert t == de(T, se(t))
 
 
@@ -626,7 +615,7 @@ def test_default(se: Any, de: Any) -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle),
+    formats_except(format_toml),
 )
 def test_list_pri(se: Any, de: Any) -> None:
     p = [data.PRI, data.PRI]
@@ -638,7 +627,7 @@ def test_list_pri(se: Any, de: Any) -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle),
+    formats_except(format_toml),
 )
 def test_dict_pri(se: Any, de: Any) -> None:
     p = {"1": data.PRI, "2": data.PRI}
@@ -693,10 +682,9 @@ def test_rename_msgpack(se: Any, de: Any) -> None:
     assert f == de(Foo, se(f, named=False), named=False)
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_json + format_yaml + format_toml + format_pickle)
-)
-def test_rename_formats(se: Any, de: Any) -> None:
+def test_rename_formats(named_fmt: Any) -> None:
+    se, de = named_fmt
+
     @serde.serde(rename_all="camelcase")
     class Foo:
         class_name: str
@@ -705,10 +693,9 @@ def test_rename_formats(se: Any, de: Any) -> None:
     assert f == de(Foo, se(f))
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_json + format_yaml + format_toml + format_pickle)
-)
-def test_alias(se: Any, de: Any) -> None:
+def test_alias(named_fmt: Any) -> None:
+    se, de = named_fmt
+
     @serde.serde
     class Foo:
         a: str = serde.field(alias=["b", "c", "d"])  # type: ignore[literal-required]
@@ -932,7 +919,7 @@ def test_skip() -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_json + format_msgpack + format_yaml + format_toml + format_pickle),
+    formats_except(format_tuple),
 )
 def test_skip_if(se: Any, de: Any) -> None:
     @serde.serde
@@ -965,7 +952,7 @@ def test_skip_if_false(se: Any, de: Any) -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_json + format_msgpack + format_yaml + format_toml + format_pickle),
+    formats_except(format_tuple),
 )
 def test_skip_if_overrides_skip_if_false(se: Any, de: Any) -> None:
     @serde.serde

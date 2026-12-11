@@ -19,6 +19,7 @@ from typing import (
 from typing import TypeAlias
 
 import more_itertools
+import pytest
 
 from serde import from_dict, from_tuple, serde, to_dict, to_tuple
 from serde.json import from_json, to_json
@@ -54,6 +55,52 @@ all_formats: FormatFuncs = (
     + format_pickle
 )
 
+
+def formats_except(*excluded: FormatFuncs) -> FormatFuncs:
+    """
+    Return `all_formats` without the given formats, e.g. `formats_except(format_toml)`.
+    """
+    excluded_pairs = [pair for fmt in excluded for pair in fmt]
+    return [pair for pair in all_formats if pair not in excluded_pairs]
+
+
+# Formats that serialize field names, so options like `rename_all` and `alias` apply.
+named_formats: FormatFuncs = formats_except(format_tuple, format_msgpack)
+
+
+def format_name(se: Callable[..., Any]) -> str:
+    """
+    Short name of a format from its serializer, e.g. `to_json` -> `json`.
+    """
+    return se.__name__.removeprefix("to_")
+
+
+def assert_roundtrip(
+    obj: Any,
+    se: Callable[..., Any],
+    de: Callable[..., Any],
+    typ: Any = None,
+    *,
+    expected: Any = None,
+    se_kwargs: Optional[dict[str, Any]] = None,
+    de_kwargs: Optional[dict[str, Any]] = None,
+) -> None:
+    """
+    Serialize `obj` with `se`, deserialize it as `typ` with `de` and check the result equals `obj`.
+
+    * `typ` defaults to `type(obj)`.
+    * If `expected` is given, the serialized value must also equal it.
+    """
+    if typ is None:
+        typ = type(obj)
+    fmt = format_name(se)
+    serialized = se(obj, **(se_kwargs or {}))
+    if expected is not None:
+        assert serialized == expected, f"{fmt}: serialized {serialized!r}, expected {expected!r}"
+    restored = de(typ, serialized, **(de_kwargs or {}))
+    assert restored == obj, f"{fmt}: round trip gave {restored!r}, expected {obj!r}"
+
+
 T = TypeVar("T")
 
 U = TypeVar("U")
@@ -78,25 +125,30 @@ class NestedGenericClass(Generic[U, V]):
     b: Inner[V]
 
 
-Filter: TypeAlias = Callable[..., bool]
+Filter: TypeAlias = Callable[[Callable[..., Any]], bool]
 
 
-def param(val: T, typ: U, filter: Optional[Filter] = None) -> tuple[T, U, Filter]:
+def no_filter(se: Callable[..., Any]) -> bool:
+    return False
+
+
+def param(val: T, typ: U, filter: Filter = no_filter) -> tuple[T, U, Filter]:
     """
     Create a test parameter
 
     * `val` is the expected value
     * `typ` is the expected type
-    * If `filter` evaluates to True, it will filter this test case.
+    * `filter` takes the serializer and returns True if the format does not support this case.
+      `type_format_params` turns such cases into skipped tests.
     """
-    return (val, typ, filter or (lambda se, de, opt: False))
+    return (val, typ, filter)
 
 
-def toml_not_supported(se: Any, de: Any, opt: Any) -> bool:
+def toml_not_supported(se: Callable[..., Any]) -> bool:
     return se is to_toml
 
 
-def yaml_not_supported(se: Any, de: Any, opt: Any) -> bool:
+def yaml_not_supported(se: Callable[..., Any]) -> bool:
     return se is to_yaml
 
 
@@ -221,6 +273,29 @@ def type_ids() -> list[str]:
         return f"{typename(T)}({t})"
 
     return list(map(make_id, types))
+
+
+def type_format_params(formats: FormatFuncs = all_formats) -> list[Any]:
+    """
+    Cartesian product of `types` and `formats`, for `parametrize("t,T,se,de", ...)`.
+
+    Cases a format does not support are marked as skipped, so they show up in the test report.
+    """
+    from serde.compat import typename
+
+    params: list[Any] = []
+    for val, typ, filter in types:
+        for se, de in formats:
+            fmt = format_name(se)
+            marks = (
+                [pytest.mark.skip(reason=f"{typename(typ)} not supported by {fmt}")]
+                if filter(se)
+                else []
+            )
+            params.append(
+                pytest.param(val, typ, se, de, id=f"{typename(typ)}({val})-{fmt}", marks=marks)
+            )
+    return params
 
 
 def type_combinations_ids() -> list[str]:

@@ -264,3 +264,233 @@ def test_deny_aliased_unknown_fields() -> None:
     f = from_json(Foo, '{"a": 10, "B": "foo"}')
     assert f.a == 10
     assert f.b == "foo"
+
+
+def test_from_dict_fast_path() -> None:
+    # from_dict, from_tuple and from_obj call the generated function of a pyserde class
+    # directly. The result must be the same as on the full path.
+    from typing import Generic, TypeVar
+
+    from serde import from_tuple
+    from serde.json import from_json
+
+    T = TypeVar("T")
+
+    @serde
+    class Foo:
+        a: int
+        f: float
+
+    @serde
+    class Page(Generic[T]):
+        items: list[T]
+
+    class Sub(Foo):
+        pass
+
+    # Options are passed through: an int for a float field is coerced from JSON only.
+    assert from_json(Foo, '{"a": 1, "f": 2}') == Foo(1, 2.0)
+    assert type(from_json(Foo, '{"a": 1, "f": 2}').f) is float
+    assert from_dict(Foo, {"a": 1, "f": 2}, deserialize_numbers=float).f == 2.0
+    assert from_tuple(Foo, (1, 2.5)) == Foo(1, 2.5)
+    assert from_obj(Foo, {"a": 1, "f": 2.5}, named=True, reuse_instances=None) == Foo(1, 2.5)
+
+    # An object of the class is returned as is.
+    foo = Foo(1, 2.5)
+    assert from_dict(Foo, foo) is foo
+
+    # A subclass without its own decorator uses the generated function of its parent,
+    # with the subclass as cls.
+    assert type(from_dict(Sub, {"a": 1, "f": 2.5})) is Sub
+
+    # A generic alias and a list of classes take the full path.
+    assert from_dict(Page[Foo], {"items": [{"a": 1, "f": 2.5}]}) == Page([Foo(1, 2.5)])
+    assert from_dict(list[Foo], [{"a": 1, "f": 2.5}]) == [Foo(1, 2.5)]
+
+    # Errors are raised as SerdeError.
+    for f in (
+        lambda: from_dict(Foo, {"a": 1}),
+        lambda: from_tuple(Foo, (1,)),
+        lambda: from_dict(Foo, [1, 2.5]),
+        lambda: from_obj(Foo, {"a": 1}, named=True, reuse_instances=None),
+    ):
+        with pytest.raises(SerdeError):
+            f()
+
+
+def test_enum_inline() -> None:
+    # A str or int value in _value2member_map_ of the field's Enum class is looked up
+    # inline. Other values go through deserialize_enum, as before.
+    import enum
+
+    from serde import disabled, from_tuple
+    from serde.json import from_json, to_json
+
+    class Status(enum.Enum):
+        PENDING = "pending"
+        SHIPPED = "shipped"
+
+    class Code(enum.IntEnum):
+        OK = 200
+        NOT_FOUND = 404
+
+    class Perm(enum.Flag):
+        R = 1
+        W = 2
+
+    class Point(enum.Enum):
+        ORIGIN = (0, 0)
+
+    class Fallback(enum.Enum):
+        A = "a"
+
+        @classmethod
+        def _missing_(cls, value: object) -> "Fallback":
+            return cls.A
+
+    @serde(type_check=disabled)
+    class Foo:
+        status: Status
+        statuses: list[Status]
+        by_code: dict[Code, str]
+        code: Code
+        perm: Perm
+        point: Point
+        fallback: Fallback
+
+    d = {
+        "status": "shipped",
+        "statuses": ["pending", "shipped"],
+        "by_code": {200: "ok"},
+        "code": 404,
+        "perm": 3,
+        "point": [0, 0],
+        "fallback": "x",
+    }
+    foo = Foo(
+        Status.SHIPPED,
+        [Status.PENDING, Status.SHIPPED],
+        {Code.OK: "ok"},
+        Code.NOT_FOUND,
+        Perm.R | Perm.W,
+        Point.ORIGIN,
+        Fallback.A,
+    )
+    assert from_dict(Foo, d) == foo
+    assert from_tuple(Foo, tuple(d.values())) == foo
+    # JSON makes an IntEnum dict key a str.
+    assert from_json(Foo, to_json(foo)) == foo
+    # True is 1, a member value of Perm.
+    assert from_dict(Foo, {**d, "perm": True}).perm is Perm.R
+
+    with pytest.raises(SerdeError):
+        from_dict(Foo, {**d, "status": "bad"})
+    with pytest.raises(SerdeError):
+        from_dict(Foo, {**d, "statuses": [["unhashable"]]})
+
+
+def test_render_container_of_plain_values() -> None:
+    # A container whose values are used as is is copied with list(), set(), tuple() or
+    # dict(), not with a comprehension.
+    from collections import deque
+
+    renderer = Renderer("foo", suppress_coerce=True)
+
+    def render(typ: Any) -> str:
+        return renderer.render(DeField(typ, "x", datavar="data"))
+
+    assert render(list[int]) == 'list(data["x"])'
+    assert render(set[str]) == 'set(data["x"])'
+    assert render(frozenset[int]) == 'frozenset(data["x"])'
+    assert render(deque[int]) == 'collections.deque(data["x"])'
+    assert render(tuple[int, ...]) == 'tuple(data["x"])'
+    assert render(dict[str, int]) == 'dict(data["x"].items())'
+    assert render(dict[str, list[int]]) == '{k: list(v) for k, v in data["x"].items()}'
+    assert render(list[float]) == (
+        '([deserialize_numbers(v) if deserialize_numbers else v for v in data["x"]] '
+        'if deserialize_numbers else list(data["x"]))'
+    )
+
+    # The coerce type check converts each value.
+    rendered = Renderer("foo").render(DeField(list[int], "x", datavar="data"))
+    assert rendered == '[coerce_object("None", "v", int, v) for v in data["x"]]'
+
+
+def test_container_of_plain_values() -> None:
+    from collections import deque
+
+    from serde import from_tuple
+    from serde.json import from_json
+
+    @serde
+    class Foo:
+        a: list[int]
+        b: set[str]
+        c: frozenset[int]
+        d: deque[int]
+        e: tuple[int, ...]
+        f: dict[str, int]
+        g: list[float]
+        h: dict[str, float]
+
+    d = {
+        "a": [1],
+        "b": ["x"],
+        "c": [2],
+        "d": [3],
+        "e": [4, 5],
+        "f": {"k": 6},
+        "g": [1.5],
+        "h": {"k": 2.5},
+    }
+    foo = from_dict(Foo, d)
+    assert foo == Foo([1], {"x"}, frozenset({2}), deque([3]), (4, 5), {"k": 6}, [1.5], {"k": 2.5})
+    assert type(foo.c) is frozenset and type(foo.d) is deque and type(foo.e) is tuple
+    assert foo.a is not d["a"] and foo.f is not d["f"]
+    assert from_tuple(Foo, tuple(d.values())) == foo
+
+    # From JSON, an int for a float value is converted.
+    foo = from_json(Foo, '{"a":[],"b":[],"c":[],"d":[],"e":[],"f":{},"g":[1],"h":{"k":2}}')
+    assert foo.g == [1.0] and type(foo.g[0]) is float
+    assert foo.h == {"k": 2.0} and type(foo.h["k"]) is float
+
+    # A list of pairs for a dict is still an error.
+    with pytest.raises(SerdeError):
+        from_dict(Foo, {**d, "f": [["k", 6]]})
+
+
+def test_container_of_comprehensions() -> None:
+    # The code for the items of these containers has braces: a dict comprehension.
+    # A set can't have dicts.
+    import collections
+    import enum
+
+    from serde import coerce, to_dict
+
+    class K(enum.Enum):
+        A = "a"
+
+    @serde
+    class Inner:
+        i: int
+
+    @serde
+    class Foo:
+        a: list[dict[str, Inner]]
+        c: collections.deque[dict[K, int]]
+        d: tuple[dict[str, Inner], ...]
+        e: dict[str, dict[K, int]]
+
+    foo = Foo(
+        [{"x": Inner(1)}],
+        collections.deque([{K.A: 1}]),
+        ({"y": Inner(2)},),
+        {"z": {K.A: 3}},
+    )
+    assert from_dict(Foo, to_dict(foo)) == foo
+
+    @serde(type_check=coerce)
+    class Coerced:
+        a: list[dict[str, int]]
+
+    assert from_dict(Coerced, {"a": [{"x": "1"}]}) == Coerced([{"x": 1}])

@@ -13,11 +13,11 @@ from runner import Runner
 
 ns = models.define(attr.s(auto_attribs=True))
 
-OBJECTS = {shape: data.build(shape, ns) for shape in data.SHAPES}
-
 
 def new(shape: str) -> Runner:
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     return Runner(
         "attrs", partial(se, obj), None, partial(attr.astuple, obj), partial(attr.asdict, obj)
     )

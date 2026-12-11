@@ -3,7 +3,8 @@ marshmallow with schemas for the dataclasses of dataclasses_class.py, and `json`
 for JSON. marshmallow has no `Union` or generic field, so `Union` values use `Raw`
 (not checked), and `Page[Item]` is a plain schema with a nested `Item`. A `Union` of
 classes needs a field that marshmallow does not have, so "class-union" is not run.
-`set`, `frozenset`, `deque` and `Path` use the small fields below.
+`set`, `frozenset`, `deque` and `Path` use the small fields below. `Literal` is a
+`Str` or `Int` with a `OneOf` validator.
 """
 
 import json
@@ -15,8 +16,8 @@ from typing import Any
 import data
 import marshmallow as ms
 from data import Status
-from dataclasses_class import OBJECTS, ns
-from marshmallow import fields
+from dataclasses_class import ns
+from marshmallow import fields, validate
 from runner import Runner
 
 
@@ -162,13 +163,25 @@ SCHEMAS: dict[str, ms.Schema] = {
         ids=fields.List(fields.UUID()),
         prices=fields.List(fields.Decimal(as_string=True)),
     ),
+    "literal": schema(
+        ns.Literals,
+        level=fields.Str(validate=validate.OneOf(data.LEVELS)),
+        code=fields.Int(validate=validate.OneOf(data.CODES)),
+        levels=fields.List(fields.Str(validate=validate.OneOf(data.LEVELS))),
+        codes=fields.List(fields.Int(validate=validate.OneOf(data.CODES))),
+        by_name=fields.Dict(
+            keys=fields.Str(), values=fields.Str(validate=validate.OneOf(data.LEVELS))
+        ),
+    ),
 }
 
 
 def new(shape: str) -> Runner:
     if shape not in SCHEMAS:
         return Runner("marshmallow", None, None, None, None)
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     s = SCHEMAS[shape]
     return Runner(
         "marshmallow",

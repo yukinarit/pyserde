@@ -286,6 +286,10 @@ class Scope:
     transparent: bool = False
     """If True, serialize/deserialize as the single inner field (serde-rs `transparent`)."""
 
+    se_plain: bool = False
+    """ True when no class-level option of serialize changes the output of to_dict, so
+    the output depends only on the fields (see serde.passthrough) """
+
     def __repr__(self) -> str:
         res: list[str] = []
 
@@ -1313,6 +1317,10 @@ class ClassDeserializer(Protocol):
 
 
 GLOBAL_CLASS_SERIALIZER: list[ClassSerializer] = []
+
+JSON_PASSTHROUGH_CHECKS: dict[type[Any], Callable[[Any], bool] | None] = {}
+""" Cache of serde.passthrough. serialize clears it, since a class it decorates can change
+the result for any class that has a field of that class. """
 
 GLOBAL_CLASS_DESERIALIZER: list[ClassDeserializer] = []
 

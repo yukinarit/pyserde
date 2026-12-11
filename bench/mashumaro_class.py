@@ -13,11 +13,11 @@ from runner import Runner
 
 ns = models.define(dataclass, base=(DataClassJSONMixin,), generic_subclass=True)
 
-OBJECTS = {shape: data.build(shape, ns) for shape in data.SHAPES}
-
 
 def new(shape: str) -> Runner:
-    obj = OBJECTS[shape]
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
     cls = data.top_class(shape, ns)
     return Runner(
         "mashumaro", obj.to_json, partial(cls.from_json, data.JSON[shape]), None, obj.to_dict

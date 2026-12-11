@@ -21,6 +21,9 @@ from data import Status
 
 T = TypeVar("T")
 
+Level = Literal["debug", "info", "warning", "error"]
+Code = Literal[200, 404, 500]
+
 
 def define(
     deco: Callable[[Any], Any] = lambda c: c,
@@ -177,6 +180,14 @@ def define(
         ids: list[UUID]
         prices: list[Decimal]
 
+    @deco
+    class Literals(*base):
+        level: Level
+        code: Code
+        levels: list[Level]
+        codes: list[Code]
+        by_name: dict[str, Level]
+
     item_page: Any = Page[Item]
     if generic_subclass:
 
@@ -208,4 +219,5 @@ def define(
         Pets=Pets,
         SetDeque=SetDeque,
         StdlibTypes=StdlibTypes,
+        Literals=Literals,
     )
