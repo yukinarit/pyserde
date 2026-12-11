@@ -12,6 +12,8 @@ from serde import (
     is_deserializable,
     SerdeError,
     to_dict,
+    default_deserializer,
+    default_serializer,
 )
 from serde.compat import (
     get_dataclass_type,
@@ -133,6 +135,40 @@ def test_iter_types() -> None:
         g: set[int] = field(default_factory=set)
 
     assert {Foo, datetime, Optional, str, Union, list, set, int} == set(iter_types(Foo))
+
+
+def test_iter_default_markers() -> None:
+    @dataclass
+    class Inner:
+        u: Union[int, str]
+        k: Literal["a", "b"]
+
+    def custom_de(v: Any) -> Any:
+        return v
+
+    @dataclass
+    class SeDefault:
+        i: Inner = field(serializer=default_serializer, deserializer=custom_de)
+
+    @dataclass
+    class DeDefault:
+        i: Inner = field(serializer=str, deserializer=default_deserializer)
+
+    # default_serializer keeps the se walk; custom deserializer skips the de walk.
+    assert Inner in iter_types(SeDefault, skip_metadata_key="serde_serializer")
+    assert Inner not in iter_types(SeDefault, skip_metadata_key="serde_deserializer")
+    assert [Union[int, str]] == iter_unions(SeDefault, skip_metadata_key="serde_serializer")
+    assert [] == iter_unions(SeDefault, skip_metadata_key="serde_deserializer")
+    assert [Literal["a", "b"]] == iter_literals(SeDefault, skip_metadata_key="serde_serializer")
+    assert [] == iter_literals(SeDefault, skip_metadata_key="serde_deserializer")
+
+    # custom serializer skips the se walk; default_deserializer keeps the de walk.
+    assert Inner not in iter_types(DeDefault, skip_metadata_key="serde_serializer")
+    assert Inner in iter_types(DeDefault, skip_metadata_key="serde_deserializer")
+    assert [] == iter_unions(DeDefault, skip_metadata_key="serde_serializer")
+    assert [Union[int, str]] == iter_unions(DeDefault, skip_metadata_key="serde_deserializer")
+    assert [] == iter_literals(DeDefault, skip_metadata_key="serde_serializer")
+    assert [Literal["a", "b"]] == iter_literals(DeDefault, skip_metadata_key="serde_deserializer")
 
 
 def test_iter_unions() -> None:

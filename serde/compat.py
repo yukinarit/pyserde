@@ -333,11 +333,38 @@ def dataclass_fields(cls: type[Any]) -> Iterator[dataclasses.Field]:  # type: ig
 TypeLike = type[Any] | typing.Any
 
 
+def _should_skip_field_type(
+    f: dataclasses.Field[Any], skip_metadata_key: str | None = None
+) -> bool:
+    """
+    Return True when a field's type should not be traversed.
+
+    Fields with `serde_skip` are always skipped. Fields with `skip_metadata_key`
+    in their metadata are skipped unless the value is a `default_serializer` or
+    `default_deserializer` marker, which opts the field back into generated code.
+    """
+    if f.metadata.get("serde_skip"):
+        return True
+    if not skip_metadata_key:
+        return False
+    func = f.metadata.get(skip_metadata_key)
+    if not func:
+        return False
+
+    # Imported lazily because `se` and `de` import this module at load time.
+    from .de import default_deserializer
+    from .se import default_serializer
+
+    # The `default_*` markers opt back into generated code, so the field type is still used.
+    return func is not default_serializer and func is not default_deserializer
+
+
 def iter_types(cls: type[Any], skip_metadata_key: str | None = None) -> list[type[Any]]:
     """
     Iterate field types recursively.
 
-    Dataclass fields that have `skip_metadata_key` in their metadata are not traversed.
+    Dataclass fields that have a custom `skip_metadata_key` in their metadata
+    (excluding `default_serializer` / `default_deserializer` markers) are not traversed.
     """
     lst: set[type[Any] | Any] = set()
 
@@ -353,11 +380,8 @@ def iter_types(cls: type[Any], skip_metadata_key: str | None = None) -> list[typ
             lst.add(cls)
             if isinstance(cls, type):
                 for f in dataclass_fields(cls):
-                    if f.metadata.get("serde_skip"):
-                        continue
-                    if skip_metadata_key and f.metadata.get(skip_metadata_key):
-                        continue
-                    recursive(f.type)
+                    if not _should_skip_field_type(f, skip_metadata_key):
+                        recursive(f.type)
         elif isinstance(cls, str):
             lst.add(cls)
         elif is_opt(cls):
@@ -417,11 +441,11 @@ def iter_types(cls: type[Any], skip_metadata_key: str | None = None) -> list[typ
 
 def iter_unions(cls: TypeLike, skip_metadata_key: str | None = None) -> list[TypeLike]:
     """
-    Iterate over all unions that are used in the dataclass
+    Iterate over all unions that are used in the dataclass.
 
-    Dataclass fields that have `skip_metadata_key` in their metadata are not traversed.
-    This is used to skip fields that have a custom field (de)serializer, because the
-    generated code never uses union functions for them.
+    Dataclass fields that have a custom `skip_metadata_key` in their metadata
+    (excluding `default_serializer` / `default_deserializer` markers) are not traversed,
+    because the generated code never uses union functions for them.
     """
     lst: list[TypeLike] = []
     stack: list[TypeLike] = []  # To prevent infinite recursion
@@ -446,11 +470,8 @@ def iter_unions(cls: TypeLike, skip_metadata_key: str | None = None) -> list[Typ
             stack.append(cls)
             if isinstance(cls, type):
                 for f in dataclass_fields(cls):
-                    if f.metadata.get("serde_skip"):
-                        continue
-                    if skip_metadata_key and f.metadata.get(skip_metadata_key):
-                        continue
-                    recursive(f.type)
+                    if not _should_skip_field_type(f, skip_metadata_key):
+                        recursive(f.type)
             stack.pop()
         elif is_opt(cls):
             args = type_args(cls)
@@ -481,7 +502,8 @@ def iter_literals(cls: type[Any], skip_metadata_key: str | None = None) -> list[
     """
     Iterate over all literals that are used in the dataclass.
 
-    Dataclass fields that have `skip_metadata_key` in their metadata are not traversed.
+    Dataclass fields that have a custom `skip_metadata_key` in their metadata
+    (excluding `default_serializer` / `default_deserializer` markers) are not traversed.
     """
     lst: set[type[Any] | Any] = set()
     stack: list[TypeLike] = []  # To prevent infinite recursion
@@ -507,11 +529,8 @@ def iter_literals(cls: type[Any], skip_metadata_key: str | None = None) -> list[
             stack.append(cls)
             if isinstance(cls, type):
                 for f in dataclass_fields(cls):
-                    if f.metadata.get("serde_skip"):
-                        continue
-                    if skip_metadata_key and f.metadata.get(skip_metadata_key):
-                        continue
-                    recursive(f.type)
+                    if not _should_skip_field_type(f, skip_metadata_key):
+                        recursive(f.type)
             stack.pop()
         elif is_opt(cls):
             args = type_args(cls)
