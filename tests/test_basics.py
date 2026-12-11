@@ -30,6 +30,7 @@ from .common import (
     format_dict,
     format_json,
     format_msgpack,
+    format_pickle,
     format_toml,
     format_tuple,
     format_yaml,
