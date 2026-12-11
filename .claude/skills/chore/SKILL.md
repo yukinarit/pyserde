@@ -1,6 +1,6 @@
 ---
 name: chore
-description: Do routine maintenance for pyserde. Rebase the maintainer's and Dependabot's PRs that have conflicts, try to resolve open security alerts, review new PRs with the review skill, and open a PR that adds missing tests. Use when the user asks to run chores or maintenance for pyserde, or from a /loop.
+description: Do routine maintenance for pyserde. Rebase the maintainer's and Dependabot's PRs that have conflicts, try to resolve open security alerts, review new and updated PRs with the review skill, and open a PR that adds missing tests. Use when the user asks to run chores or maintenance for pyserde, or from a /loop.
 ---
 
 # pyserde chores
@@ -10,7 +10,7 @@ Do these steps in order:
 1. Get ready.
 2. Fix conflicts in the maintainer's and Dependabot's PRs.
 3. Resolve security alerts.
-4. Review new PRs.
+4. Review new and updated PRs.
 5. Add missing tests.
 6. Write a summary.
 
@@ -89,7 +89,7 @@ The stopped item may have done part of its work. Before each write, check if it 
 | Rebase and push | Compare the PR head (`gh pr view <n> --json headRefOid`) with the old SHA. If it changed and the PR is `MERGEABLE`, the push already happened. |
 | `@dependabot rebase` or `recreate` | Read the comments. Don't ask again within 24 hours. |
 | Security fix PR | Look for the branch `security/<package>-<version>` and its PR. If the branch exists but has no PR, open the PR. |
-| Review comment | The review skill updates its last review comment instead of posting a second one. |
+| Review comment | The review skill reads the `reviewed-sha` in its last review. If it is the same as the PR head, the review was already posted, and the skill stops. |
 | Missing tests PR | Look for the branch `chore/tests-<topic>` and its PR. If the branch exists but has no PR, open the PR. |
 | Label | Adding a label twice does nothing. |
 | Dependabot approve and merge | Check `gh pr view <n> --json state,reviewDecision` first. Don't approve or merge twice. |
@@ -198,23 +198,33 @@ Never show the secret, not even part of it. Report the secret type, the file and
 
 These are private. Report the number of advisories and their titles to the user only. Never mention them in a PR, a comment or a commit.
 
-## 4. Review new PRs
+## 4. Review new and updated PRs
 
-List the open PRs again (step 2 may have changed them). For each PR, find:
+Review PRs that have no automated review yet, and PRs that got new commits since their last automated review.
+
+List the open PRs again (step 2 may have changed them), with their head commits:
+
+```
+gh pr list --repo yukinarit/pyserde --state open --json number,author,isDraft,headRefOid
+```
+
+For each PR, find:
 
 - the date of its last commit: `gh pr view <n> --json commits --jq '.commits[-1].committedDate'`
-- the date of the last comment that starts with `## Automated review`
+- the last comment that starts with `## Automated review`, and the SHA in its hidden `<!-- reviewed-sha: <sha> -->` line. Use the command in "Check for an earlier review" in step 1 of the review skill.
 - if it is a Dependabot PR, whether it already has an approval
+
+A PR **was updated** if the `reviewed-sha` is not the same as `headRefOid`. This also catches a force push or a rebase, which can keep old commit dates. For an old review with no `reviewed-sha` line, compare dates instead: the PR was updated if its last commit is newer than the review comment.
 
 Skip a PR if:
 
 - it is a draft,
 - its last commit is more than 30 days old (old backlog; the maintainer reviews these when they get new commits),
-- it has an `## Automated review` comment that is newer than its last commit,
+- it has an automated review and was not updated since,
 - it is a Dependabot PR that already has an approval,
 - step 2 rebased it in this run, it already had an automated review, and the rebase changed nothing except skipping commits that are on `main` or updating `uv.lock`.
 
-Review each remaining PR, one at a time, with the review skill: call the Skill tool with skill `review` and the PR URL as args. Follow that skill to the end, including the comment, the label, and the Dependabot merge.
+Review each remaining PR, one at a time, with the review skill: call the Skill tool with skill `review` and the PR URL as args. Follow that skill to the end, including the comment, the label, and the Dependabot merge. For an updated PR, the review skill posts a new comment that starts with "Changes since the last review".
 
 ## 5. Add missing tests
 
@@ -299,7 +309,7 @@ End with a short summary in your reply, in this order:
 1. **Needs you:** things only the user can do. Examples: a conflict you could not fix, a secret to rotate, a high-severity code scanning fix that should not be public, a security fix that needs a decision, an account without access.
 2. **Conflicts:** each PR and what you did (rebased and pushed, asked Dependabot, skipped and why).
 3. **Security:** each alert and what you did, or "no open alerts". Say which kinds of scanning are not turned on.
-4. **Reviews:** each PR you reviewed, the label, and the comment URL. Also each merge.
+4. **Reviews:** each PR you reviewed, the label, and the comment URL. Say if it was a new review or a re-review of an updated PR. Also each merge.
 5. **Tests:** the PR you opened and its topic, or why you skipped this step.
 
 If nothing changed since the last run, say so in one line.
