@@ -360,13 +360,61 @@ def test_container_of_plain_values_is_copied() -> None:
         "f": {"k": 7},
         "g": {"a": 2, "b": 1},
     }
-    assert type(d["c"]) is set
+    assert type(d["c"]) is frozenset
     assert type(d["d"]) is list
     assert type(d["g"]) is dict
-    for name in ("a", "b", "c", "d", "f", "g"):
+    # Not "c": frozenset(x) is x for a frozenset, which can't change.
+    for name in ("a", "b", "d", "f", "g"):
         assert d[name] is not getattr(foo, name)
 
     d = to_dict(foo, convert_sets=True)
     assert d["b"] == [3] and d["c"] == [4]
 
     assert to_tuple(foo) == ([1, 2], {3}, {4}, ["x"], (5, 6), {"k": 7}, {"a": 2, "b": 1})
+
+
+def test_set_of_frozensets() -> None:
+    # A frozenset in a set stays a frozenset when sets aren't converted to lists.
+    import enum
+
+    from serde import from_dict
+
+    class K(enum.Enum):
+        A = "a"
+        B = "b"
+
+    @serde
+    class Foo:
+        ints: set[frozenset[int]]
+        enums: set[frozenset[K]]
+        nested: frozenset[frozenset[str]]
+
+    foo = Foo(
+        {frozenset({1, 2}), frozenset()},
+        {frozenset({K.A, K.B})},
+        frozenset({frozenset({"x"})}),
+    )
+    d = to_dict(foo)
+    assert d == {
+        "ints": {frozenset({1, 2}), frozenset()},
+        "enums": {frozenset({"a", "b"})},
+        "nested": frozenset({frozenset({"x"})}),
+    }
+    assert type(d["nested"]) is frozenset
+    assert to_tuple(foo) == tuple(d.values())
+    assert from_dict(Foo, d) == foo
+
+    d = to_dict(foo, convert_sets=True)
+    assert sorted(map(sorted, d["ints"])) == [[], [1, 2]]
+    assert [sorted(e) for e in d["enums"]] == [["a", "b"]]
+    assert d["nested"] == [["x"]]
+    assert from_dict(Foo, d) == foo
+
+    # A frozenset key of a dict, which convert_sets can't make a list.
+    @serde
+    class Keys:
+        d: dict[frozenset[int], int]
+
+    keys = Keys({frozenset({1}): 1})
+    assert to_dict(keys) == {"d": {frozenset({1}): 1}}
+    assert from_dict(Keys, to_dict(keys)) == keys
