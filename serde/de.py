@@ -312,6 +312,7 @@ def deserialize(
             )
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
+        scope.de_rename_all = rename_all
 
         class_deserializers: list[ClassDeserializer] = list(
             itertools.chain(
@@ -1269,10 +1270,11 @@ class Renderer:
             # (e.g. Optional[int]) must not turn the whole dataclass into None.
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
+            case = getattr(inner_cls, SERDE_SCOPE).de_rename_all
             checks = []
             for subarg in defields(inner_cls):
                 # The key of a field is its renamed name, and it may have aliases.
-                keys = ",".join(f'"{s}"' for s in [subarg.conv_name(), *subarg.alias])
+                keys = ",".join(f'"{s}"' for s in [subarg.conv_name(case), *subarg.alias])
                 checks.append(
                     f"_get_by_aliases({arg.datavar}, [{keys}], raise_error=False) is not None"
                 )
@@ -1519,8 +1521,8 @@ class Renderer:
         Renders supplying default value during deserialization.
         """
 
-        def get_aliased_fields(arg: Field[Any]) -> Iterator[str]:
-            return (f'"{s}"' for s in [arg.conv_name(), *arg.alias])
+        def get_aliased_fields(arg: Field[Any], case: str | None = None) -> Iterator[str]:
+            return (f'"{s}"' for s in [arg.conv_name(case), *arg.alias])
 
         if arg.flatten:
             # When a field has the `flatten` attribute, iterate over its dataclass fields.
@@ -1529,9 +1531,10 @@ class Renderer:
             inner = arg[0] if is_opt(arg.type) else arg
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
+            case = getattr(inner_cls, SERDE_SCOPE).de_rename_all
             flattened = []
             for subarg in defields(inner_cls):
-                aliases = get_aliased_fields(subarg)
+                aliases = get_aliased_fields(subarg, case)
                 flattened.append(f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])")
             # The default is used only if no key of an optional flattened dataclass is there:
             # a missing key of the others is then reported or filled in by the dataclass.
