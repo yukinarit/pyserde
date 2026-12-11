@@ -5,13 +5,19 @@ argument, so the generic case uses `class ItemPage(Page[Item])`.
 
 from dataclasses import dataclass
 from functools import partial
+from types import SimpleNamespace
 
 import data
 import models
 from mashumaro.mixins.json import DataClassJSONMixin
 from runner import Runner
 
-ns = models.define(dataclass, base=(DataClassJSONMixin,), generic_subclass=True)
+
+def define() -> SimpleNamespace:
+    return models.define(dataclass, base=(DataClassJSONMixin,), generic_subclass=True)
+
+
+ns = define()
 
 
 def new(shape: str) -> Runner:
@@ -20,5 +26,10 @@ def new(shape: str) -> Runner:
     obj = data.build(shape, ns)
     cls = data.top_class(shape, ns)
     return Runner(
-        "mashumaro", obj.to_json, partial(cls.from_json, data.JSON[shape]), None, obj.to_dict
+        "mashumaro",
+        obj.to_json,
+        partial(cls.from_json, data.JSON[shape]),
+        None,
+        obj.to_dict,
+        codegen=define,
     )

@@ -6,14 +6,16 @@ Compares pyserde with plain code, `dataclasses`, and other libraries.
 make setup-bench
 make bench                                # pyserde, dataclasses and raw code
 cd bench && uv run python bench.py -f     # also other libraries
-cd bench && uv run python bench.py -t de  # one case: se, de, astuple or asdict
+cd bench && uv run python bench.py -t de  # one case: se, de, astuple, asdict or codegen
 cd bench && uv run python bench.py -c     # draw charts into bench/charts
 ```
 
 ## Cases
 
-Each case (`se`, `de`, `astuple`, `asdict`) runs with each shape of data. A shape
-tests one kind of type:
+Each case (`se`, `de`, `astuple`, `asdict`) runs with each shape of data. `codegen`
+is different: it defines all the classes of `models.py` with the library's decorator
+or base class, so it times the code that pyserde, mashumaro or pydantic make for each
+class. Its only row is `all-classes`. A shape tests one kind of type:
 
 | Shape | Data |
 | --- | --- |

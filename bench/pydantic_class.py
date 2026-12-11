@@ -3,13 +3,19 @@ pydantic with `BaseModel` classes.
 """
 
 from functools import partial
+from types import SimpleNamespace
 
 import data
 import models
 from pydantic import BaseModel
 from runner import Runner
 
-ns = models.define(base=(BaseModel,))
+
+def define() -> SimpleNamespace:
+    return models.define(base=(BaseModel,))
+
+
+ns = define()
 
 
 def new(shape: str) -> Runner:
@@ -23,4 +29,5 @@ def new(shape: str) -> Runner:
         partial(cls.model_validate_json, data.JSON[shape]),
         None,
         obj.model_dump,
+        codegen=define,
     )

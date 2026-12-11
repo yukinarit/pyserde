@@ -6,13 +6,19 @@ import dataclasses
 import json
 from dataclasses import dataclass
 from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 import data
 import models
 from runner import Runner
 
-ns = models.define(dataclass)
+
+def define() -> SimpleNamespace:
+    return models.define(dataclass)
+
+
+ns = define()
 
 
 def new(shape: str) -> Runner:
@@ -20,7 +26,12 @@ def new(shape: str) -> Runner:
     # did with its objects.
     obj = data.build(shape, ns)
     return Runner(
-        "dataclass", partial(se, obj), None, partial(dataclasses.astuple, obj), partial(asdict, obj)
+        "dataclass",
+        partial(se, obj),
+        None,
+        partial(dataclasses.astuple, obj),
+        partial(asdict, obj),
+        codegen=define,
     )
 
 
