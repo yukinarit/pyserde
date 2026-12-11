@@ -4,10 +4,14 @@
 
 pyserdeはコマンドラインとして動作する `inspect` サブモジュールを提供しています。
 ```
-python -m serde.inspect <PATH_TO_FILE> <CLASS>
+python -m serde.inspect <PATH_TO_FILE> [CLASS]
 ```
 
+`CLASS` を省略すると、ファイル内で定義されたすべてのpyserdeクラスを表示します。
+
 生成コードの確認、カスタムシリアライザのデバッグ、特定の型の扱いを把握したいときに便利です。
+
+同じコードであれば、出力は実行ごとに同じになります。そのため、2つのバージョンのpyserdeで出力を保存してdiffを取ると、pyserdeの変更が生成コードをどう変えるかを確認できます。
 
 例：pyserdeプロジェクト内で以下を実行します。
 
