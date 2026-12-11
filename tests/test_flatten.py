@@ -13,7 +13,7 @@ from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack, to_msgpack
 from serde.yaml import from_yaml, to_yaml
 
-from .common import all_formats
+from .common import all_formats, format_toml, format_tuple, formats_except
 
 
 def test_flatten_simple() -> None:
@@ -142,10 +142,11 @@ def test_flatten_optional_none(se: Any, de: Any) -> None:
     assert de(Foo, se(f)) == f
 
 
-@pytest.mark.parametrize(
-    "se,de",
-    [(to_dict, from_dict), (to_json, from_json), (to_msgpack, from_msgpack), (to_yaml, from_yaml)],
-)
+# Tuples do not support flatten, and TOML cannot write None.
+flatten_none_formats = formats_except(format_tuple, format_toml)
+
+
+@pytest.mark.parametrize("se,de", flatten_none_formats)
 def test_flatten_optional_with_none_field(se: Any, de: Any) -> None:
     @serde
     class Bar:
@@ -164,6 +165,72 @@ def test_flatten_optional_with_none_field(se: Any, de: Any) -> None:
     assert de(Foo, se(f)) == f
     f = Foo(a=1)
     assert de(Foo, se(f)) == f
+
+
+@pytest.mark.parametrize("se,de", flatten_none_formats)
+def test_flatten_optional_with_renamed_field(se: Any, de: Any) -> None:
+    @serde
+    class Bar:
+        c: Optional[int]
+        d: int = field(rename="dd")
+
+    @serde
+    class Foo:
+        a: int
+        bar: Optional[Bar] = field(default=None, flatten=True)
+
+    # The keys are the renamed ones, so a None field must not hide the dataclass
+    f = Foo(a=1, bar=Bar(c=None, d=2))
+    assert de(Foo, se(f)) == f
+
+
+def test_flatten_optional_with_default_and_missing_key() -> None:
+    @serde
+    class Bar:
+        c: Optional[int] = None
+        d: int = 0
+
+    @serde
+    class Foo:
+        a: int
+        bar: Optional[Bar] = field(default=None, flatten=True)
+
+    # One key of the flattened dataclass is enough to build it, the other one has its default
+    assert from_dict(Foo, {"a": 1, "d": 2}) == Foo(a=1, bar=Bar(c=None, d=2))
+    assert from_dict(Foo, {"a": 1, "c": 5}) == Foo(a=1, bar=Bar(c=5, d=0))
+    # No key at all: the default of the field
+    assert from_dict(Foo, {"a": 1}) == Foo(a=1, bar=None)
+
+
+def test_flatten_optional_with_alias() -> None:
+    @serde
+    class Bar:
+        c: Optional[int] = field(default=None, alias=["cc"])
+        d: int = field(default=0, alias=["dd"])
+
+    @serde
+    class Foo:
+        a: int
+        bar: Optional[Bar] = field(default=None, flatten=True)
+
+    assert from_dict(Foo, {"a": 1, "dd": 2}) == Foo(a=1, bar=Bar(c=None, d=2))
+    assert from_dict(Foo, {"a": 1, "cc": 5}) == Foo(a=1, bar=Bar(c=5, d=0))
+
+
+def test_flatten_optional_with_a_missing_required_key() -> None:
+    @serde
+    class Bar:
+        c: Optional[int]
+        d: int
+
+    @serde
+    class Foo:
+        a: int
+        bar: Optional[Bar] = field(default=None, flatten=True)
+
+    # Some keys are there but a required one is not: an error, not a silent None
+    with pytest.raises(SerdeError):
+        from_dict(Foo, {"a": 1, "c": 5})
 
 
 @pytest.mark.parametrize("se,de", all_formats)

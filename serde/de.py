@@ -1269,12 +1269,14 @@ class Renderer:
             # (e.g. Optional[int]) must not turn the whole dataclass into None.
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
-            exists = " or ".join(
-                [
-                    f'{arg.datavar}.get("{f.name}") is not None'
-                    for f in dataclasses.fields(inner_cls)
-                ]
-            )
+            checks = []
+            for subarg in defields(inner_cls):
+                # The key of a field is its renamed name, and it may have aliases.
+                keys = ",".join(f'"{s}"' for s in [subarg.conv_name(), *subarg.alias])
+                checks.append(
+                    f"_get_by_aliases({arg.datavar}, [{keys}], raise_error=False) is not None"
+                )
+            exists = " or ".join(checks)
         else:
             name = arg.conv_name()
             if arg.alias:
@@ -1529,12 +1531,11 @@ class Renderer:
             assert inner_cls is not None
             flattened = []
             for subarg in defields(inner_cls):
-                if subarg.alias:
-                    aliases = get_aliased_fields(subarg)
-                    flattened.append(f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])")
-                else:
-                    flattened.append(f'"{subarg.name}" in {arg.datavar}')
-            exists = " and ".join(flattened)
+                aliases = get_aliased_fields(subarg)
+                flattened.append(f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])")
+            # The default is used only if no key of an optional flattened dataclass is there:
+            # a missing key of the others is then reported or filled in by the dataclass.
+            exists = (" or " if is_opt(arg.type) else " and ").join(flattened)
         else:
             if arg.alias:
                 aliases = get_aliased_fields(arg)
