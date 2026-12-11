@@ -14,7 +14,7 @@ from typing import (
     TypeVar,
     Any,
 )
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from types import MappingProxyType
 
 import pytest
@@ -270,6 +270,30 @@ def test_dict_with_numeric_keys(se: Any, de: Any, opt: Any) -> None:
         # the numeric key.
         p = Foo({1: "a", 2: "b"}, {1.5: "x", 2.0: "y"})
         assert p == de(Foo, se(p))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (dict[float, str], {1.5: "x", 2.0: "y"}),
+        (dict[str, dict[float, int]], {"a": {1.5: 1}}),
+        (list[dict[float, int]], [{1.5: 1}, {2.5: 2}]),
+        (Optional[dict[float, int]], {1.5: 1}),
+        (OrderedDict[float, int], OrderedDict({1.5: 1, 2.5: 2})),
+        (defaultdict[float, int], defaultdict(int, {1.5: 1})),
+        (Counter[float], Counter({1.5: 2})),
+    ],
+    ids=["dict", "nested", "list", "optional", "ordered_dict", "defaultdict", "counter"],
+)
+def test_top_level_dict_with_float_keys(se: Any, de: Any, typ: Any, value: Any) -> None:
+    # Msgpack and Toml can not represent non string keys.
+    if se not in (serde.msgpack.to_msgpack, serde.toml.to_toml):
+        # JSON stringifies the key 1.5 as "1.5". There is no dataclass field here, so
+        # the key is read by from_obj, which must not give the text to deserialize_numbers.
+        result = de(typ, se(value))
+        assert result == value
+        assert type(result) is type(value)
 
 
 def test_deserialize_enum_helper() -> None:
