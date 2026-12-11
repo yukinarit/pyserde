@@ -4,6 +4,7 @@ attrs: `attr.asdict` / `astuple`, and `json` for JSON.
 
 import json
 from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 import attr
@@ -11,7 +12,12 @@ import data
 import models
 from runner import Runner
 
-ns = models.define(attr.s(auto_attribs=True))
+
+def define() -> SimpleNamespace:
+    return models.define(attr.s(auto_attribs=True))
+
+
+ns = define()
 
 
 def new(shape: str) -> Runner:
@@ -19,7 +25,12 @@ def new(shape: str) -> Runner:
     # did with its objects.
     obj = data.build(shape, ns)
     return Runner(
-        "attrs", partial(se, obj), None, partial(attr.astuple, obj), partial(attr.asdict, obj)
+        "attrs",
+        partial(se, obj),
+        None,
+        partial(attr.astuple, obj),
+        partial(attr.asdict, obj),
+        codegen=define,
     )
 
 

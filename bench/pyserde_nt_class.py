@@ -4,6 +4,7 @@ pyserde_class.py.
 """
 
 from functools import partial
+from types import SimpleNamespace
 
 import data
 import models
@@ -12,9 +13,14 @@ from runner import Runner
 from serde import Untagged, disabled, serde, to_dict, to_tuple
 from serde.json import from_json, to_json
 
-ns = models.define(
-    serde(type_check=disabled), untagged_deco=serde(type_check=disabled, tagging=Untagged)
-)
+
+def define() -> SimpleNamespace:
+    return models.define(
+        serde(type_check=disabled), untagged_deco=serde(type_check=disabled, tagging=Untagged)
+    )
+
+
+ns = define()
 
 
 def new(shape: str) -> Runner:
@@ -27,4 +33,5 @@ def new(shape: str) -> Runner:
         partial(from_json, data.top_class(shape, ns), data.JSON[shape]),
         partial(to_tuple, obj),
         partial(to_dict, obj),
+        codegen=define,
     )
