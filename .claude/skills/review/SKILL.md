@@ -207,8 +207,10 @@ The example code must be short and complete, so a reader can copy it and run it.
 If this is a re-review (step 1), start with a "Changes since the last review" section. It tells readers who already read the last review what is new.
 
 ````
+Reviewed at <YYYY-MM-DD HH:MM> UTC, on commit <head-sha, 7 chars>.
+
 ## Changes since the last review
-(Only for a re-review.) Last review: <comment URL>, at <old-sha, 7 chars>. Now at <new-sha, 7 chars>.
+(Only for a re-review.) Last review: <comment URL>, at <old-sha, 7 chars>, <its timestamp>. Now at <new-sha, 7 chars>.
 
 <one or two sentences: what the new commits do>
 
@@ -280,15 +282,19 @@ Keep the "Generated code" section last, and keep the diff folded in `<details>`,
 
 If you are reviewing a PR (the user gave a PR number or URL, or the current branch has an open PR), post the report as a PR comment:
 
-1. Write the report to a file in the scratchpad. Start it with a `## Automated review` heading. Other skills find reviews by this heading, so don't change it. Make line references links to the PR's head commit, like `https://github.com/yukinarit/pyserde/blob/<head-sha>/serde/de.py#L123`. Get the SHA with `gh pr view <n> --json headRefOid`.
+1. Write the report to a file in the scratchpad. Start it with a `## Automated review` heading. Other skills find reviews by this heading, so don't change it. Put the time and the commit on the next line, so readers can tell the reviews on a PR apart:
+   ```
+   Reviewed at <YYYY-MM-DD HH:MM> UTC, on commit <head-sha, 7 chars>.
+   ```
+   Get the time with `date -u '+%Y-%m-%d %H:%M'`, just before you post. Make line references links to the PR's head commit, like `https://github.com/yukinarit/pyserde/blob/<head-sha>/serde/de.py#L123`. Get the SHA with `gh pr view <n> --json headRefOid`.
 2. End the report with this hidden line, with the full head SHA that you reviewed:
    ```
    <!-- reviewed-sha: <head-sha> -->
    ```
    Check the head again just before you post. If it changed during the review, the PR got new commits. Review the new commits too before you post.
 3. Post it. Use the earlier review that you found in step 1:
-   - **No earlier review, or the head changed since it:** post a new comment with `gh pr comment <n> --body-file <file>`. A new comment notifies the author, and the old review stays as a record.
-   - **Same head as the earlier review:** update that comment in place. Use `gh pr comment <n> --edit-last --body-file <file>` if it is the last comment from the account you post with. If not, use `gh api -X PATCH repos/yukinarit/pyserde/issues/comments/<id> -F body=@<file>`. You can only edit your own comments. If the earlier review is from another account, post a new comment.
+   - **No earlier review, or the head changed since it:** post a new comment with `gh pr comment <n> --body-file <file>`. Never edit the earlier review in this case: a new comment notifies the author, the old review stays as a record of the old commit, and the timestamp line tells them apart.
+   - **Same head as the earlier review:** update that comment in place, with a new timestamp line. Use `gh pr comment <n> --edit-last --body-file <file>` if it is the last comment from the account you post with. If not, use `gh api -X PATCH repos/yukinarit/pyserde/issues/comments/<id> -F body=@<file>`. You can only edit your own comments. If the earlier review is from another account, post a new comment.
 4. In your reply, give the comment URL and a short summary. For a re-review, also say what changed since the last review.
 
 **GitHub account.** Anyone can comment on a PR. Adding labels, approving, and merging need access to the repo. Before you do these, check the access of the active `gh` account:
