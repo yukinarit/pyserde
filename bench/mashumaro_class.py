@@ -13,8 +13,8 @@ from mashumaro.mixins.json import DataClassJSONMixin
 from runner import Runner
 
 
-def define() -> SimpleNamespace:
-    return models.define(dataclass, base=(DataClassJSONMixin,), generic_subclass=True)
+def define(shape: str | None = None) -> SimpleNamespace:
+    return models.define(dataclass, base=(DataClassJSONMixin,), generic_subclass=True, shape=shape)
 
 
 ns = define()
@@ -31,5 +31,5 @@ def new(shape: str) -> Runner:
         partial(cls.from_json, data.JSON[shape]),
         None,
         obj.to_dict,
-        codegen=define,
+        codegen=partial(define, shape),
     )

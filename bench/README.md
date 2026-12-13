@@ -12,10 +12,11 @@ cd bench && uv run python bench.py -c     # draw charts into bench/charts
 
 ## Cases
 
-Each case (`se`, `de`, `astuple`, `asdict`) runs with each shape of data. `codegen`
-is different: it defines all the classes of `models.py` with the library's decorator
-or base class, so it times the code that pyserde, mashumaro or pydantic make for each
-class. Its only row is `all-classes`. A shape tests one kind of type:
+Each case (`se`, `de`, `astuple`, `asdict`, `codegen`) runs with each shape of data.
+`codegen` defines the classes of the shape (its class and the classes in it, see
+`SHAPE_CLASSES` in `models.py`) with the library's decorator or base class, so it
+times the code that pyserde, mashumaro or pydantic make for each class. A shape tests
+one kind of type:
 
 | Shape | Data |
 | --- | --- |

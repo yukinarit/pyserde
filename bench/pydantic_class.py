@@ -11,8 +11,8 @@ from pydantic import BaseModel
 from runner import Runner
 
 
-def define() -> SimpleNamespace:
-    return models.define(base=(BaseModel,))
+def define(shape: str | None = None) -> SimpleNamespace:
+    return models.define(base=(BaseModel,), shape=shape)
 
 
 ns = define()
@@ -29,5 +29,5 @@ def new(shape: str) -> Runner:
         partial(cls.model_validate_json, data.JSON[shape]),
         None,
         obj.model_dump,
-        codegen=define,
+        codegen=partial(define, shape),
     )

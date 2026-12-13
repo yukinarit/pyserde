@@ -16,6 +16,7 @@ from typing import Any
 import click
 import data
 import dataclasses_class as dc
+import models
 import pyserde_class as ps  # noqa: F401
 import pyserde_dc_class as pdc  # noqa: F401
 import pyserde_nt_class as pn  # noqa: F401
@@ -139,8 +140,7 @@ def run(opt: Opt, name: str, shape: str, check: Callable[[Any], None]) -> Benche
         module = globals().get(runner_name)
         if module is None:  # Library not installed, e.g. on PyPy.
             continue
-        # codegen is the same for every shape, so any shape gives its Runner.
-        runner = module.new(next(iter(data.SHAPES)) if name == "codegen" else shape)
+        runner = module.new(shape)
         if opt.runners and runner.name not in opt.runners:
             continue
         bench.run(runner.name, getattr(runner, name), check)
@@ -182,11 +182,14 @@ def same_data(expected: Any) -> Callable[[Any], None]:
     return lambda actual: assert_same(data.plain(actual), data.plain(expected))
 
 
-def defined_all(actual: Any) -> None:
-    """For `codegen`: the result has all the classes of models.py."""
-    assert isinstance(actual, SimpleNamespace), f"expected a SimpleNamespace, got {actual!r}"
-    for shape, (_, cls) in data.SHAPES.items():
-        assert hasattr(actual, cls), f"no class {cls} for {shape}"
+def defined(shape: str) -> Callable[[Any], None]:
+    """For `codegen`: the result has the classes of `shape`, and no others."""
+
+    def check(actual: Any) -> None:
+        assert isinstance(actual, SimpleNamespace), f"expected a SimpleNamespace, got {actual!r}"
+        assert set(vars(actual)) == set(models.SHAPE_CLASSES[shape]), f"classes {vars(actual)}"
+
+    return check
 
 
 # What each case must return, for each shape. The tuple from the standard library is
@@ -202,8 +205,7 @@ TESTCASES: dict[str, dict[str, Callable[[Any], None]]] = {
         if s not in ("generic", "class-union")
     },
     "asdict": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
-    # Not a shape: it defines all the classes of models.py at once.
-    "codegen": {"all-classes": defined_all},
+    "codegen": {s: defined(s) for s in data.SHAPES},
 }
 
 

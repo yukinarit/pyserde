@@ -13,8 +13,8 @@ import models
 from runner import Runner
 
 
-def define() -> SimpleNamespace:
-    return models.define(attr.s(auto_attribs=True))
+def define(shape: str | None = None) -> SimpleNamespace:
+    return models.define(attr.s(auto_attribs=True), shape=shape)
 
 
 ns = define()
@@ -30,7 +30,7 @@ def new(shape: str) -> Runner:
         None,
         partial(attr.astuple, obj),
         partial(attr.asdict, obj),
-        codegen=define,
+        codegen=partial(define, shape),
     )
 
 

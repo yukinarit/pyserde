@@ -25,7 +25,7 @@ CASES = {
     "de": "Deserialize a JSON string to an object (`from_json`).",
     "astuple": "Convert an object to a tuple (`to_tuple`).",
     "asdict": "Convert an object to a dict (`to_dict`).",
-    "codegen": "Define all the classes of the benchmark (the code a library makes per class).",
+    "codegen": "Define the classes of the shape (the code a library makes per class).",
 }
 
 RUNNERS = {
@@ -114,8 +114,7 @@ def render_libraries(head: Results) -> list[str]:
             "| Shape | " + " | ".join(runners) + " |",
             "| --- |" + " ---: |" * len(runners),
         ]
-        # codegen has one row, "all-classes", which is not a shape.
-        for shape in [s for s in SHAPES if s in results] + [s for s in results if s not in SHAPES]:
+        for shape in [s for s in SHAPES if s in results]:
             result = results[shape]
             ref = result.get("pyserde")
             best = max(v for n, v in result.items() if n != "raw")

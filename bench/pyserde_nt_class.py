@@ -14,9 +14,11 @@ from serde import Untagged, disabled, serde, to_dict, to_tuple
 from serde.json import from_json, to_json
 
 
-def define() -> SimpleNamespace:
+def define(shape: str | None = None) -> SimpleNamespace:
     return models.define(
-        serde(type_check=disabled), untagged_deco=serde(type_check=disabled, tagging=Untagged)
+        serde(type_check=disabled),
+        untagged_deco=serde(type_check=disabled, tagging=Untagged),
+        shape=shape,
     )
 
 
@@ -33,5 +35,5 @@ def new(shape: str) -> Runner:
         partial(from_json, data.top_class(shape, ns), data.JSON[shape]),
         partial(to_tuple, obj),
         partial(to_dict, obj),
-        codegen=define,
+        codegen=partial(define, shape),
     )

@@ -14,8 +14,8 @@ import models
 from runner import Runner
 
 
-def define() -> SimpleNamespace:
-    return models.define(dataclass)
+def define(shape: str | None = None) -> SimpleNamespace:
+    return models.define(dataclass, shape=shape)
 
 
 ns = define()
@@ -31,7 +31,7 @@ def new(shape: str) -> Runner:
         None,
         partial(dataclasses.astuple, obj),
         partial(asdict, obj),
-        codegen=define,
+        codegen=partial(define, shape),
     )
 
 
