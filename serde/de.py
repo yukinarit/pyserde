@@ -593,6 +593,19 @@ def _deserialize_optional(
 _UNHANDLED = object()
 
 
+def _key_func(key_type: Any, thisfunc: Callable[[Any, Any], Any]) -> Callable[[Any], Any]:
+    """
+    The function that deserializes a key of a dict.
+
+    JSON and YAML write the key `1.5` as "1.5", so a float key is built from its
+    text with the type, like the generated code does. `thisfunc` would give the
+    text to `deserialize_numbers`, which only accepts numbers.
+    """
+    if isinstance(key_type, type) and issubclass(key_type, float):
+        return key_type
+    return functools.partial(thisfunc, key_type)
+
+
 def _from_obj_collection(
     c: Any,
     o: Any,
@@ -615,7 +628,8 @@ def _from_obj_collection(
     if is_counter(c):
         if is_bare_counter(c):
             return collections.Counter(o)
-        return collections.Counter({thisfunc(type_args(c)[0], k): v for k, v in o.items()})
+        key = _key_func(type_args(c)[0], thisfunc)
+        return collections.Counter({key(k): v for k, v in o.items()})
     if is_tuple(c):
         if is_bare_tuple(c) or is_variable_tuple(c):
             return tuple(e for e in o)
@@ -623,9 +637,10 @@ def _from_obj_collection(
     if is_dict(c):
         if is_bare_dict(c):
             return o
+        key = _key_func(type_args(c)[0], thisfunc)
         if is_ordered_dict(c):
             return collections.OrderedDict(
-                (thisfunc(type_args(c)[0], k), thisfunc(type_args(c)[1], v)) for k, v in o.items()
+                (key(k), thisfunc(type_args(c)[1], v)) for k, v in o.items()
             )
         if is_default_dict(c):
             f = DeField(c, "")
@@ -633,9 +648,9 @@ def _from_obj_collection(
             origin = get_origin(v.type)
             return collections.defaultdict(
                 origin if origin else v.type,
-                {thisfunc(type_args(c)[0], k): thisfunc(type_args(c)[1], v) for k, v in o.items()},
+                {key(k): thisfunc(type_args(c)[1], v) for k, v in o.items()},
             )
-        return {thisfunc(type_args(c)[0], k): thisfunc(type_args(c)[1], v) for k, v in o.items()}
+        return {key(k): thisfunc(type_args(c)[1], v) for k, v in o.items()}
     return _UNHANDLED
 
 
