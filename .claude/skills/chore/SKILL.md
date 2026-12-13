@@ -214,7 +214,7 @@ For each PR, find:
 - the last comment that starts with `## Automated review`, and the SHA in its hidden `<!-- reviewed-sha: <sha> -->` line. Use the command in "Check for an earlier review" in step 1 of the review skill.
 - if it is a Dependabot PR, whether it already has an approval
 
-A PR **was updated** if the `reviewed-sha` is not the same as `headRefOid`. This also catches a force push or a rebase, which can keep old commit dates. For an old review with no `reviewed-sha` line, compare dates instead: the PR was updated if its last commit is newer than the review comment.
+A PR **was updated** if the `reviewed-sha` is not the same as `headRefOid`. This also catches a force push or a rebase, which can keep old commit dates. For an old review with no `reviewed-sha` line, compare dates instead: the PR was updated if its last commit is newer than the comment's `updated_at`. Use `updated_at`, not `created_at`: older reviews were edited in place after an update.
 
 Skip a PR if:
 
@@ -224,7 +224,7 @@ Skip a PR if:
 - it is a Dependabot PR that already has an approval,
 - step 2 rebased it in this run, it already had an automated review, and the rebase changed nothing except skipping commits that are on `main` or updating `uv.lock`.
 
-Review each remaining PR, one at a time, with the review skill: call the Skill tool with skill `review` and the PR URL as args. Follow that skill to the end, including the comment, the label, and the Dependabot merge. For an updated PR, the review skill posts a new comment that starts with "Changes since the last review".
+Review each remaining PR, one at a time, with the review skill: call the Skill tool with skill `review` and the PR URL as args. Follow that skill to the end, including the comment, the label, and the Dependabot merge. For an updated PR, the review skill posts a **new** comment, with the time and the commit under its heading and a "Changes since the last review" section. It never edits the earlier review, so each update of the PR gets its own review.
 
 ## 5. Add missing tests
 
