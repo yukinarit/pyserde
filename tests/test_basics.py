@@ -296,6 +296,13 @@ def test_top_level_dict_with_float_keys(se: Any, de: Any, typ: Any, value: Any) 
         assert type(result) is type(value)
 
 
+def test_top_level_dict_with_a_key_that_is_not_a_float() -> None:
+    from serde.json import from_json
+
+    with pytest.raises(serde.SerdeError):
+        from_json(dict[float, int], '{"x":1}')
+
+
 def test_deserialize_enum_helper() -> None:
     from serde.core import deserialize_enum
 
