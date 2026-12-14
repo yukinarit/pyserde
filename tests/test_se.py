@@ -1,15 +1,18 @@
 import enum
+import pickle
 from collections import Counter, deque
-from collections.abc import Sequence, MutableSequence
+from collections.abc import Callable, Sequence, MutableSequence
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional
 from typing_extensions import TypeAliasType
 
+import msgpack
 import pytest
 
 from serde import asdict, astuple, serde, serialize, to_dict, to_tuple
 from serde.json import to_json
-from serde.msgpack import to_msgpack
+from serde.msgpack import from_msgpack, to_msgpack
+from serde.pickle import from_pickle, to_pickle
 from serde.se import SeField, Renderer
 from serde.core import TO_ITER
 
@@ -370,3 +373,34 @@ def test_container_of_plain_values_is_copied() -> None:
     assert d["b"] == [3] and d["c"] == [4]
 
     assert to_tuple(foo) == ([1, 2], {3}, {4}, ["x"], (5, 6), {"k": 7}, {"a": 2, "b": 1})
+
+
+@pytest.mark.parametrize(
+    "to_bytes,from_bytes,loads",
+    [(to_pickle, from_pickle, pickle.loads), (to_msgpack, from_msgpack, msgpack.unpackb)],
+)
+def test_skip_none_in_binary_formats(
+    to_bytes: Callable[..., bytes],
+    from_bytes: Callable[..., Any],
+    loads: Callable[[bytes], Any],
+) -> None:
+    @serde
+    class Foo:
+        a: int
+        b: Optional[int] = None
+
+    assert loads(to_bytes(Foo(1), skip_none=True)) == {"a": 1}
+    assert loads(to_bytes([Foo(1)], skip_none=True)) == [{"a": 1}]
+    assert loads(to_bytes(Foo(1))) == {"a": 1, "b": None}
+    # the default fills in the field that was left out
+    assert from_bytes(Foo, to_bytes(Foo(1), skip_none=True)) == Foo(1)
+
+
+def test_skip_none_keeps_tuple_positions() -> None:
+    @serde
+    class Foo:
+        a: int
+        b: Optional[int] = None
+
+    data = to_msgpack(Foo(1), named=False, skip_none=True)
+    assert msgpack.unpackb(data) == [1, None]
