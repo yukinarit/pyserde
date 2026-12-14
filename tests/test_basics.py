@@ -306,6 +306,27 @@ def test_top_level_dict_with_a_key_that_is_not_a_float() -> None:
         from_json(dict[float, int], '{"x":1}')
 
 
+def test_dict_with_newtype_keys() -> None:
+    from serde.json import from_json, to_json
+
+    UserId = NewType("UserId", int)
+    Ratio = NewType("Ratio", float)
+
+    @serde.serde
+    class Foo:
+        users: dict[UserId, str]
+        ratios: dict[Ratio, int]
+
+    # JSON stringifies the keys, which are read back as numbers
+    foo = Foo({UserId(1): "a"}, {Ratio(1.5): 2})
+    assert from_json(Foo, to_json(foo)) == foo
+    assert from_json(dict[UserId, str], '{"1":"a"}') == {1: "a"}
+    assert from_json(dict[Ratio, int], '{"1.5":2}') == {1.5: 2}
+
+    with pytest.raises(serde.SerdeError):
+        from_json(Foo, '{"users":{"x":"a"},"ratios":{}}')
+
+
 def test_deserialize_enum_helper() -> None:
     from serde.core import deserialize_enum
 

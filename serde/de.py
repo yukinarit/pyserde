@@ -601,6 +601,9 @@ def _key_func(key_type: Any, thisfunc: Callable[[Any, Any], Any]) -> Callable[[A
     text with the type, like the generated code does. `thisfunc` would give the
     text to `deserialize_numbers`, which only accepts numbers.
     """
+    # a NewType key, such as UserId of int, is read like the type it is made of
+    while hasattr(key_type, "__supertype__"):
+        key_type = key_type.__supertype__
     if isinstance(key_type, type) and issubclass(key_type, float):
         return key_type
     return functools.partial(thisfunc, key_type)
@@ -1433,6 +1436,8 @@ class Renderer:
         ``bool`` is intentionally excluded because ``bool("false")`` is ``True``.
         """
         typ = arg.type
+        while hasattr(typ, "__supertype__"):  # NewType("UserId", int) is an int
+            typ = typ.__supertype__
         if (
             isinstance(typ, type)
             and issubclass(typ, (int, float))
