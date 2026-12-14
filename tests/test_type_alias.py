@@ -24,6 +24,18 @@ Baz = TypeAliasType("Baz", Bar)
 Number = TypeAliasType("Number", typing.Annotated[int, "metadata"])
 
 
+@serde
+class AliasItem:
+    v: int
+
+
+AliasItems = typing.NewType("AliasItems", list[AliasItem])
+AliasNItem = typing.NewType("AliasNItem", AliasItem)
+# An alias of a NewType: to find the class, the alias and then the NewType are unwrapped.
+AItems = TypeAliasType("AItems", AliasItems)
+ANItem = TypeAliasType("ANItem", AliasNItem)
+
+
 @pytest.mark.skipif(sys.version_info < (3, 12), reason=_PEP695_REASON)
 def test_pep695_type_alias() -> None:
     ns: dict[str, object] = {"serde": serde}
@@ -342,3 +354,34 @@ def test_annotated_type_alias_unhashable_metadata(metadata: typing.Any) -> None:
     assert from_json(Item, to_json(item)) == item
     assert from_tuple(Item, to_tuple(item)) == item
     assert typing.get_args(Aliases.Number.__value__)[1] is metadata
+
+
+def test_typealiastype_of_new_type() -> None:
+    a_items = typing.cast(type, AItems)
+    a_nitem = typing.cast(type, ANItem)
+    assert from_dict(a_items, [{"v": 1}]) == [AliasItem(1)]
+    assert from_dict(a_nitem, {"v": 1}) == AliasItem(1)
+    assert from_json(a_items, '[{"v": 1}]') == [AliasItem(1)]
+    assert from_tuple(a_nitem, (1,)) == AliasItem(1)
+    assert from_dict(a_items, to_dict(AliasItems([AliasItem(1)]))) == [AliasItem(1)]
+    with pytest.raises(SerdeError):
+        from_dict(a_nitem, {"v": "x"})
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason=_PEP695_REASON)
+def test_pep695_type_alias_of_new_type() -> None:
+    ns: dict[str, object] = {"AliasItems": AliasItems, "AliasNItem": AliasNItem}
+    exec(
+        """
+type AItems = AliasItems
+type ANItem = AliasNItem
+""",
+        ns,
+    )
+    a_items = typing.cast(type, ns["AItems"])
+    a_nitem = typing.cast(type, ns["ANItem"])
+    assert from_dict(a_items, [{"v": 1}]) == [AliasItem(1)]
+    assert from_dict(a_nitem, {"v": 1}) == AliasItem(1)
+    assert from_json(a_items, '[{"v": 1}]') == [AliasItem(1)]
+    with pytest.raises(SerdeError):
+        from_dict(a_items, [{"v": "x"}])
