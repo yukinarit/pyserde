@@ -32,6 +32,8 @@ from serde import (
 )
 from serde.json import from_json, to_json
 
+from .common import format_toml, formats_except
+
 logging.basicConfig(level=logging.WARNING)
 logger.setLevel(logging.DEBUG)
 
@@ -1246,3 +1248,46 @@ def test_union_of_plain_types_deserialize_with_global_class_deserializer() -> No
         assert from_dict(Foo, {"ids": [1, "a"], "value": 2}) == Foo([10, "a"], 20)
     finally:
         GLOBAL_CLASS_DESERIALIZER[:] = snapshot
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+def test_union_with_none_in_containers(se: Any, de: Any) -> None:
+    # None inside a container of a Union of plain types and None. The union code checks
+    # `NoneType` for these members, which a Union in a field doesn't need. TOML can't
+    # store None, so it is left out.
+    @serde
+    class Foo:
+        ids: list[Union[int, str, None]]
+        settings: dict[str, Union[int, str, None]]
+        pair: tuple[Union[int, None], ...]
+        maybe: Optional[list[Union[int, str, None]]] = None
+
+    f = Foo([1, None, "a"], {"x": None, "y": 2, "z": "s"}, (None, 3), [None])
+    assert de(Foo, se(f)) == f
+    assert de(Foo, se(Foo([None], {}, (), None))) == Foo([None], {}, (), None)
+
+    assert to_dict(f) == {
+        "ids": [1, None, "a"],
+        "settings": {"x": None, "y": 2, "z": "s"},
+        "pair": (None, 3),
+        "maybe": [None],
+    }
+    assert from_dict(list[Union[int, str, None]], [1, None, "a"]) == [1, None, "a"]
+
+
+def test_union_with_none_in_containers_wrong_value() -> None:
+    # type_check=disabled, so that the constructor accepts the wrong value and the
+    # error comes from to_dict.
+    @serde(type_check=disabled)
+    class Foo:
+        ids: list[Union[int, str, None]]
+
+    with pytest.raises(SerdeError, match=r"Can not serialize 1\.5 of type float"):
+        to_dict(Foo([None, 1.5]))  # type: ignore[list-item]
+
+    @serde
+    class Bar:
+        ids: list[Union[int, str, None]]
+
+    with pytest.raises(SerdeError, match=r"Can not deserialize 1\.5 of type float"):
+        from_dict(Bar, {"ids": [None, 1.5]})
