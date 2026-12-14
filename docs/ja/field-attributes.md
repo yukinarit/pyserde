@@ -12,6 +12,7 @@ dataclassesの `default` と `default_factory` は期待通りに動作します
 フィールドがデータ内に存在しない場合、指定されたデフォルト値がデシリアライズされたオブジェクトに設定されます。
 
 ```python
+@serde
 class Foo:
     a: int = 10
     b: int = field(default=10)  # field "a"と同じ
@@ -158,7 +159,7 @@ class World:
 ```python
 @serde(skip_if_default=True)
 class Settings:
-    theme: str = \"light\"
+    theme: str = "light"
     retries: int = 3
 ```
 
