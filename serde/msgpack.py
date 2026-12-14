@@ -66,7 +66,8 @@ def to_msgpack(
     serialized into MsgPack. `named=False` will produces compact binary.
 
     * `skip_none`: When set to True, any field in the class with a None value is excluded from the
-    serialized output. Defaults to False.
+    serialized output. Defaults to False. It only applies when `named` is True, since a tuple
+    has no field names to leave out.
 
     If you want to use the other msgpack package, you can subclass `MsgPackSerializer` and
     implement your own logic.
