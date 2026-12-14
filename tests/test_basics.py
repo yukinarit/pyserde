@@ -1891,6 +1891,48 @@ def test_new_type_container_top_level() -> None:
     assert serde.toml.from_toml(NItem, "v = 1") == Item(1)
 
 
+@serde.serde
+class NtItem:
+    v: int
+
+
+NtItems = NewType("NtItems", list[NtItem])
+NtNItem = NewType("NtNItem", NtItem)
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_new_type_top_level_round_trip(se: Any, de: Any) -> None:
+    # A NewType of a class, and of a list of classes, given as the top-level type.
+    assert de(NtNItem, se(NtNItem(NtItem(1)))) == NtItem(1)
+    if (se, de) not in format_toml:  # TOML has no top-level list.
+        assert de(NtItems, se(NtItems([NtItem(1), NtItem(2)]))) == [NtItem(1), NtItem(2)]
+
+
+def test_new_type_inside_top_level_type() -> None:
+    # A NewType inside a container or an Optional at the top level.
+    assert serde.from_dict(list[NtNItem], [{"v": 1}]) == [NtItem(1)]
+    assert serde.from_dict(dict[str, NtNItem], {"a": {"v": 1}}) == {"a": NtItem(1)}
+    assert serde.from_dict(Optional[NtNItem], {"v": 1}) == NtItem(1)
+    assert serde.from_dict(Optional[NtNItem], None) is None
+    assert serde.from_dict(Optional[NtItems], [{"v": 1}]) == [NtItem(1)]
+    assert serde.from_dict(Optional[NtItems], None) is None
+
+    assert serde.from_tuple(NtNItem, (1,)) == NtItem(1)
+    assert serde.from_tuple(NtItems, [(1,)]) == [NtItem(1)]
+    assert serde.from_tuple(list[NtNItem], [(1,)]) == [NtItem(1)]
+
+
+def test_new_type_top_level_wrong_value() -> None:
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(NtNItem, {"v": "x"})
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(NtItems, [{"v": "x"}])
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(list[NtNItem], [{"v": "x"}])
+    with pytest.raises(serde.SerdeError, match="expected a mapping"):
+        serde.json.from_json(NtItems, '{"v": 1}')
+
+
 def test_to_dict_literal_and_field_paths() -> None:
     # to_dict builds the dict as one literal when skip_none is False and every field
     # is a plain key. Other classes, and skip_none=True, use the per-field code.
