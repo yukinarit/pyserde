@@ -100,7 +100,7 @@ class Bar:
 bar = Bar(10)
 s = to_json(bar, cls=Union[Foo, Bar])
 print(s)
-# prints {"Bar" {"a": 10}}
+# prints {"Bar": {"a": 10}}
 print(from_json(Union[Foo, Bar], s))
 # prints Bar(10)
 ```

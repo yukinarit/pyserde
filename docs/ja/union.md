@@ -124,7 +124,7 @@ class Bar:
 bar = Bar(10)
 s = to_json(bar, cls=Union[Foo, Bar])
 print(s)
-# {"Bar" {"a": 10}} を出力
+# {"Bar": {"a": 10}} を出力
 print(from_json(Union[Foo, Bar], s))
 # Bar(10) を出力
 ```
