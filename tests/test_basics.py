@@ -306,6 +306,40 @@ def test_top_level_dict_with_a_key_that_is_not_a_float() -> None:
         from_json(dict[float, int], '{"x":1}')
 
 
+def test_dict_with_newtype_keys() -> None:
+    from serde import from_dict
+    from serde.json import from_json, to_json
+
+    UserId = NewType("UserId", int)
+    Ratio = NewType("Ratio", float)
+
+    @serde.serde
+    class Foo:
+        users: dict[UserId, str]
+        ratios: dict[Ratio, int]
+
+    # JSON stringifies the keys, which are read back as numbers
+    foo = Foo({UserId(1): "a"}, {Ratio(1.5): 2})
+    assert from_json(Foo, to_json(foo)) == foo
+    assert from_json(dict[UserId, str], '{"1":"a"}') == {1: "a"}
+    assert from_json(dict[Ratio, int], '{"1.5":2}') == {1.5: 2}
+
+    assert from_dict(Foo, {"users": {"1": "a"}, "ratios": {}}) == Foo({UserId(1): "a"}, {})
+
+    # a NewType of a NewType is followed to the end
+    AdminId = NewType("AdminId", UserId)
+    assert from_json(dict[AdminId, str], '{"1":"a"}') == {1: "a"}
+
+    # a NewType of bool is not coerced, as bool("false") is True
+    Flag = NewType("Flag", bool)
+    assert from_json(dict[Flag, int], '{"false":1}') != {True: 1}
+
+    with pytest.raises(serde.SerdeError):
+        from_json(Foo, '{"users":{"x":"a"},"ratios":{}}')
+    with pytest.raises(serde.SerdeError):
+        from_json(dict[UserId, str], '{"x":"a"}')
+
+
 def test_deserialize_enum_helper() -> None:
     from serde.core import deserialize_enum
 
