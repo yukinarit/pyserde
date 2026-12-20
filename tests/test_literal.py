@@ -247,3 +247,15 @@ def test_literal_inline_check() -> None:
         with pytest.raises(SerdeError) as e:
             from_dict(Foo, {**d, key: value})
         assert str(e.value) == message
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+def test_literal_top_level(se: Any, de: Any) -> None:
+    assert de(Literal["a", 1], se("a")) == "a"
+    assert de(list[Literal["a", 1]], se(["a", 1])) == ["a", 1]
+    assert de(dict[str, Literal["a", 1]], se({"k": 1})) == {"k": 1}
+
+    for value in ("b", [1]):
+        with pytest.raises(serde.SerdeError) as e:
+            de(Literal["a", 1], se(value))
+        assert "as Literal['a', 1]." in str(e.value)
