@@ -61,7 +61,7 @@ dev = [
   "mypy==2.4.1",
   "black==26.12.0",
   "pyright==1.1.414",
-  "ruff==0.17.7",
+  "ruff==0.17.8",
   "pytest",
   "pytest-watch",
   "pytest-flake8",
