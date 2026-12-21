@@ -1056,6 +1056,38 @@ def test_inheritance(se: Any, de: Any) -> None:
     assert derived == de(Derived, se(derived))
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_plain_dataclass_subclass_of_serde_class(se: Any, de: Any) -> None:
+    from dataclasses import dataclass
+
+    @serde.serde
+    class Base:
+        a: int
+
+    @dataclass
+    class Derived(Base):
+        b: int = 2
+
+    @serde.serde
+    class Holder:
+        d: Derived
+        ds: list[Derived]
+        od: Derived | None = None
+
+    derived = Derived(1, 3)
+    assert serde.to_dict(derived) == {"a": 1, "b": 3}
+    assert derived == de(Derived, se(derived))
+    assert [derived] == serde.from_dict(list[Derived], serde.to_dict([derived]))
+
+    holder = Holder(derived, [derived], derived)
+    assert holder == de(Holder, se(holder))
+
+    # The base class still uses its own generated code.
+    base = Base(1)
+    assert serde.to_dict(base) == {"a": 1}
+    assert base == de(Base, se(base))
+
+
 @pytest.mark.parametrize("se,de", format_msgpack)
 def test_duplicate_decorators(se: Any, de: Any) -> None:
     from dataclasses import dataclass
