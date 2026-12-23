@@ -1181,9 +1181,10 @@ class Renderer:
         elif is_str_serializable(arg.type):
             res = f"({self.c_tor_with_check(arg)}) if reuse_instances else {self.c_tor(arg)}"
         elif is_datetime(arg.type):
+            # TOML and YAML parsers already return datetime objects, also with
+            # reuse_instances=False.
             from_iso = f"{typename(arg.type)}.fromisoformat({arg.data})"
-            res = f"({arg.data} if isinstance({arg.data}, {typename(arg.type)}) else {from_iso}) \
-                    if reuse_instances else {from_iso}"
+            res = f"({arg.data} if isinstance({arg.data}, {typename(arg.type)}) else {from_iso})"
         elif is_none(arg.type):
             res = "None"
         elif is_any(arg.type) or is_ellipsis(arg.type):
