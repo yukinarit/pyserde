@@ -1,10 +1,15 @@
 from collections import Counter
+from typing import Any
 
+import pytest
 
+from serde.msgpack import to_msgpack
+from serde.toml import to_toml
 from serde import serde
 from serde.json import from_json, to_json
 from serde.core import is_instance
 from serde.compat import is_counter, is_bare_counter
+from tests.common import all_formats
 
 
 def test_is_counter() -> None:
@@ -174,3 +179,17 @@ def test_counter_elements() -> None:
     elements = list(foo2.c.elements())
     assert elements.count("a") == 2
     assert elements.count("b") == 1
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_counter_with_numeric_keys(se: Any, de: Any) -> None:
+    @serde
+    class Foo:
+        i: Counter[int]
+        f: Counter[float]
+
+    # Msgpack and Toml can not represent non string keys.
+    if se not in (to_msgpack, to_toml):
+        # JSON stringifies the keys, which are read back as numbers
+        foo = Foo(Counter({1: 2}), Counter({1.5: 3}))
+        assert de(Foo, se(foo)) == foo
