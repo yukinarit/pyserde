@@ -186,11 +186,12 @@ def test_counter_with_numeric_keys(se: Any, de: Any) -> None:
         i: Counter[int]
         f: Counter[float]
 
-    # Msgpack and Toml can not represent non string keys.
-    if se not in (to_msgpack, to_toml):
-        # JSON stringifies the keys, which are read back as numbers
-        foo = Foo(Counter({1: 2}), Counter({1.5: 3}))
-        assert de(Foo, se(foo)) == foo
+    if se in (to_msgpack, to_toml):
+        pytest.skip("Msgpack and Toml can not represent non string keys")
+
+    # JSON stringifies the keys, which are read back as numbers
+    foo = Foo(Counter({1: 2}), Counter({1.5: 3}))
+    assert de(Foo, se(foo)) == foo
 
 
 def test_counter_with_numeric_keys_in_containers() -> None:
