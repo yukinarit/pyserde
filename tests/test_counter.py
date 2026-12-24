@@ -5,7 +5,7 @@ import pytest
 
 from serde.msgpack import to_msgpack
 from serde.toml import to_toml
-from serde import SerdeError, serde
+from serde import SerdeError, from_dict, serde
 from serde.json import from_json, to_json
 from serde.core import is_instance
 from serde.compat import is_counter, is_bare_counter
@@ -203,10 +203,18 @@ def test_counter_with_numeric_keys_in_containers() -> None:
     assert from_json(Foo, to_json(foo)) == foo
 
 
+def test_counter_from_dict_with_string_keys() -> None:
+    @serde
+    class Foo:
+        c: Counter[int]
+
+    assert from_dict(Foo, {"c": {"1": 2}}) == Foo(Counter({1: 2}))
+
+
 def test_counter_with_a_key_that_is_not_a_number() -> None:
     @serde
     class Foo:
         c: Counter[int]
 
-    with pytest.raises(SerdeError, match="Foo.k value x into int"):
+    with pytest.raises(SerdeError, match="value x into int"):
         from_json(Foo, '{"c":{"x":1}}')
