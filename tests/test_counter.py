@@ -1,11 +1,11 @@
 from collections import Counter
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
 from serde.msgpack import to_msgpack
 from serde.toml import to_toml
-from serde import serde
+from serde import SerdeError, serde
 from serde.json import from_json, to_json
 from serde.core import is_instance
 from serde.compat import is_counter, is_bare_counter
@@ -105,8 +105,6 @@ def test_counter_empty() -> None:
 
 
 def test_counter_optional() -> None:
-    from typing import Optional
-
     @serde
     class Foo:
         c: Optional[Counter[str]]
@@ -193,3 +191,22 @@ def test_counter_with_numeric_keys(se: Any, de: Any) -> None:
         # JSON stringifies the keys, which are read back as numbers
         foo = Foo(Counter({1: 2}), Counter({1.5: 3}))
         assert de(Foo, se(foo)) == foo
+
+
+def test_counter_with_numeric_keys_in_containers() -> None:
+    @serde(rename_all="camelcase")
+    class Foo:
+        optional_counts: Optional[Counter[int]]
+        nested_counts: list[Counter[int]]
+
+    foo = Foo(Counter({1: 2}), [Counter({3: 4})])
+    assert from_json(Foo, to_json(foo)) == foo
+
+
+def test_counter_with_a_key_that_is_not_a_number() -> None:
+    @serde
+    class Foo:
+        c: Counter[int]
+
+    with pytest.raises(SerdeError, match="Foo.k value x into int"):
+        from_json(Foo, '{"c":{"x":1}}')
