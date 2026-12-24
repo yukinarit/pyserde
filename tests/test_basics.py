@@ -1864,6 +1864,14 @@ def test_generic_with_generic_dataclass_arg() -> None:
     assert f3 == serde.json.from_json(Foo[Bar[Bar[int]]], serde.json.to_json(f3))
 
 
+T_box = TypeVar("T_box")
+
+
+@serde.serde
+class Box(Generic[T_box]):
+    value: T_box
+
+
 # to_tuple writes the value of a type var as a dict, which from_tuple can't read.
 @pytest.mark.parametrize("se,de", [f for f in all_formats if f not in format_tuple])
 def test_generic_field_with_concrete_type_arg(se: Any, de: Any) -> None:
@@ -1873,10 +1881,6 @@ def test_generic_field_with_concrete_type_arg(se: Any, de: Any) -> None:
     @serde.serde
     class Item:
         v: int
-
-    @serde.serde
-    class Box(Generic[T]):
-        value: T
 
     @serde.serde
     class Pair(Generic[T, U]):
@@ -1922,12 +1926,6 @@ def test_generic_field_with_concrete_type_arg(se: Any, de: Any) -> None:
 
 @pytest.mark.parametrize("se,de", all_formats)
 def test_generic_field_with_literal_type_arg(se: Any, de: Any) -> None:
-    T = TypeVar("T")
-
-    @serde.serde
-    class Box(Generic[T]):
-        value: T
-
     @serde.serde
     class Foo:
         s: Box[Literal["a", "b"]]
@@ -1941,12 +1939,6 @@ def test_generic_field_with_literal_type_arg(se: Any, de: Any) -> None:
 
 
 def test_generic_field_rejects_wrong_value() -> None:
-    T = TypeVar("T")
-
-    @serde.serde
-    class Box(Generic[T]):
-        value: T
-
     @serde.serde
     class Foo:
         i: Box[int]
@@ -1964,15 +1956,9 @@ def test_generic_field_rejects_wrong_value() -> None:
 
 
 def test_generic_field_deny_unknown_fields() -> None:
-    T = TypeVar("T")
-
     @serde.serde(deny_unknown_fields=True)
     class Item:
         v: int
-
-    @serde.serde
-    class Box(Generic[T]):
-        value: T
 
     @serde.serde
     class Foo:
