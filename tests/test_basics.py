@@ -9,6 +9,7 @@ from beartype.roar import BeartypeCallHintViolation
 from typing import (
     ClassVar,
     Generic,
+    Literal,
     NewType,
     Optional,
     TypeVar,
@@ -1816,6 +1817,125 @@ def test_generic_with_generic_dataclass_arg() -> None:
     # Nested more than one level deep also works.
     f3 = Foo(Bar(Bar(10)))
     assert f3 == serde.json.from_json(Foo[Bar[Bar[int]]], serde.json.to_json(f3))
+
+
+# to_tuple writes the value of a type var as a dict, which from_tuple can't read.
+@pytest.mark.parametrize("se,de", [f for f in all_formats if f not in format_tuple])
+def test_generic_field_with_concrete_type_arg(se: Any, de: Any) -> None:
+    T = TypeVar("T")
+    U = TypeVar("U")
+
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Box(Generic[T]):
+        value: T
+
+    @serde.serde
+    class Pair(Generic[T, U]):
+        first: Box[T]
+        second: U
+
+    @serde.serde(rename_all="camelcase")
+    class Foo:
+        item_box: Box[Item]
+        day_box: Box[datetime.date]
+        list_box: Box[list[Item]]
+        nested_box: Box[Box[Item]]
+        pair: Pair[Item, datetime.date]
+        boxes: list[Box[Item]]
+        by_name: dict[str, Box[Item]]
+        flat: Box[Item] = serde.field(flatten=True)
+        opt_box: Optional[Box[Item]] = None
+
+    day = datetime.date(2024, 1, 2)
+    box = Box(Item(1))
+    f = Foo(
+        item_box=box,
+        day_box=Box(day),
+        list_box=Box([Item(2)]),
+        nested_box=Box(box),
+        pair=Pair(box, day),
+        boxes=[box],
+        by_name={"a": box},
+        flat=Box(Item(3)),
+        opt_box=box,
+    )
+    assert f == de(Foo, se(f))
+
+    # A generic class with a field of a concrete type, next to its own type var.
+    @serde.serde
+    class Page(Generic[T]):
+        head: Box[Item]
+        body: Box[T]
+
+    p = Page(box, Box(day))
+    assert p == de(Page[datetime.date], se(p))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_generic_field_with_literal_type_arg(se: Any, de: Any) -> None:
+    T = TypeVar("T")
+
+    @serde.serde
+    class Box(Generic[T]):
+        value: T
+
+    @serde.serde
+    class Foo:
+        s: Box[Literal["a", "b"]]
+        i: Box[Literal[1, 2]]
+        lst: Box[list[Literal["a", "b"]]]
+        opt: Box[Optional[Literal["a", "b"]]]
+
+    f = Foo(Box("a"), Box(2), Box(["a", "b"]), Box("b"))
+    assert f == de(Foo, se(f))
+    assert f.s == de(Box[Literal["a", "b"]], se(f.s))
+
+
+def test_generic_field_rejects_wrong_value() -> None:
+    T = TypeVar("T")
+
+    @serde.serde
+    class Box(Generic[T]):
+        value: T
+
+    @serde.serde
+    class Foo:
+        i: Box[int]
+
+    @serde.serde
+    class Bar:
+        s: Box[Literal["a", "b"]]
+
+    with pytest.raises(serde.SerdeError, match="invalid literal for int"):
+        serde.from_dict(Foo, {"i": {"value": "x"}})
+    with pytest.raises(serde.SerdeError, match="Can not deserialize 'c' as Literal"):
+        serde.from_dict(Bar, {"s": {"value": "c"}})
+    with pytest.raises(serde.SerdeError, match="Can not deserialize 'c' as Literal"):
+        serde.from_dict(Literal["a", "b"], "c")
+
+
+def test_generic_field_deny_unknown_fields() -> None:
+    T = TypeVar("T")
+
+    @serde.serde(deny_unknown_fields=True)
+    class Item:
+        v: int
+
+    @serde.serde
+    class Box(Generic[T]):
+        value: T
+
+    @serde.serde
+    class Foo:
+        box: Box[Item]
+
+    assert serde.from_dict(Foo, {"box": {"value": {"v": 1}}}) == Foo(Box(Item(1)))
+    with pytest.raises(serde.SerdeError, match="unknown fields"):
+        serde.from_dict(Foo, {"box": {"value": {"v": 1, "x": 2}}})
 
 
 @pytest.mark.parametrize("se,de", all_formats)

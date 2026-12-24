@@ -784,6 +784,11 @@ def from_obj(
             from .numpy import deserialize_numpy_array_direct
 
             res = deserialize_numpy_array_direct(c, o)
+        elif is_literal(c):
+            # Raise the same error as the generated literal function.
+            if o not in type_args(c):
+                raise SerdeError(f"Can not deserialize {o!r} as {typename(c)}.")
+            res = o
         elif is_datetime(c):
             res = c.fromisoformat(o)
         elif isinstance(c, type) and issubclass(c, float):
@@ -1263,11 +1268,22 @@ class Renderer:
             else:
                 var = arg.datavar
 
-        type_args_str = [str(t).lstrip("~") for t in arg.type_args] if arg.type_args else None
+        generic = cast(Any, arg.type)[tuple(arg.type_args)] if arg.type_args else None
+
+        if self.cls and generic and not generic.__parameters__:
+            # e.g. Foo[Bar]: the arguments don't depend on the type vars of this class.
+            generics = getattr(self.cls, SERDE_SCOPE).de_generics
+            generics.append(generic)
+            generic_opts = f"maybe_generic=serde_scope.de_generics[{len(generics) - 1}]"
+        else:
+            type_args_str = [str(t).lstrip("~") for t in arg.type_args] if arg.type_args else None
+            generic_opts = (
+                "maybe_generic=maybe_generic, maybe_generic_type_vars=maybe_generic_type_vars, "
+                f"variable_type_args={type_args_str}"
+            )
 
         opts = (
-            "maybe_generic=maybe_generic, maybe_generic_type_vars=maybe_generic_type_vars, "
-            f"variable_type_args={type_args_str}, reuse_instances=reuse_instances, "
+            f"{generic_opts}, reuse_instances=reuse_instances, "
             "deserialize_numbers=deserialize_numbers"
         )
 
