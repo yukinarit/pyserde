@@ -393,6 +393,11 @@ def is_dataclass_without_se(cls: type[Any]) -> bool:
     scope: Scope | None = getattr(cls, SERDE_SCOPE)
     if not scope:
         return True
+    # A plain dataclass that subclasses a pyserde class inherits the parent's scope.
+    # The parent's generated code doesn't know the subclass fields, so the subclass
+    # needs its own code.
+    if scope.cls is not (cls if isinstance(cls, type) else type(cls)):
+        return True
     return TO_DICT not in scope.funcs
 
 
