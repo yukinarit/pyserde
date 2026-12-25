@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from typing import Any
 
 import pytest
@@ -60,6 +60,24 @@ class KwFlattened:
     mid: KwMiddle = serde_field(flatten=True, kw_only=True)
 
 
+@serde
+class KwMarker:
+    a: int
+    _: KW_ONLY
+    b: int = 5
+
+
+@serde
+class KwBase:
+    a: int
+    b: int = field(kw_only=True, default=5)
+
+
+@serde
+class KwChild(KwBase):
+    c: int = 0
+
+
 @pytest.mark.parametrize(
     "obj",
     [
@@ -67,6 +85,8 @@ class KwFlattened:
         KwMiddle(1),
         KwFlatten(9, y=8, mid=KwMiddle(1, b=2, c=3)),
         KwFlattened(9, mid=KwMiddle(1, b=2, c=3)),
+        KwMarker(1, b=2),
+        KwChild(1, b=2, c=3),
     ],
 )
 @pytest.mark.parametrize("se,de", all_formats)
