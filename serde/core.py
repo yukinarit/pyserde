@@ -203,7 +203,9 @@ class Cache:
         self.classes[cache_key] = wrapper
         return wrapper
 
-    def serialize_union(self, cls: type[Any], obj: Any) -> Any:
+    def serialize_union(
+        self, cls: type[Any], obj: Any, convert_sets: bool | None, skip_none: bool
+    ) -> Any:
         """
         Serialize the specified Union into dict or tuple.
         """
@@ -211,7 +213,7 @@ class Cache:
         wrapper = self._get_union_class(cls)
         scope: Scope = getattr(wrapper, SERDE_SCOPE)
         func_name = union_func_name(UNION_SE_PREFIX, list(type_args(union_cls)))
-        return scope.funcs[func_name](obj, False, False)
+        return scope.funcs[func_name](obj, False, convert_sets, skip_none)
 
     def deserialize_union(
         self,

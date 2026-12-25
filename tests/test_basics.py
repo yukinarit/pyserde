@@ -2020,3 +2020,30 @@ until: 2024-01-03
 days: [2024-01-04]
 """
     assert serde.yaml.from_yaml(Event, yaml) == expected
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+def test_set_in_class_in_generic_field(se: Any, de: Any) -> None:
+    # The type of `v` is not known when the code is generated, so its value is serialized
+    # by to_obj. It has to convert sets to lists like the rest of the object.
+    V = TypeVar("V")
+
+    @serde.serde
+    class Foo:
+        s: set[int]
+        o: Optional[int] = None
+
+    @serde.serde
+    class Box(Generic[V]):
+        v: V
+
+    @serde.serde
+    class AnyBox:
+        v: Any
+
+    s = se(Box[Foo](Foo({1, 2}, 3)))
+    assert de(Box[Foo], s) == Box(Foo({1, 2}, 3))
+    v = de(AnyBox, se(AnyBox(Foo({1}, 3)), convert_sets=True)).v
+    assert isinstance(v["s"], (list, tuple))  # from_msgpack returns tuples
+    assert list(v["s"]) == [1]
+    assert serde.to_dict(AnyBox(Foo({1}, 3)), convert_sets=False) == {"v": {"s": {1}, "o": 3}}
