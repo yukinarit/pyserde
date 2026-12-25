@@ -1551,12 +1551,20 @@ class Renderer:
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
             flattened = []
+            required = []
             for subarg in defields(inner_cls):
                 aliases = get_aliased_fields(subarg)
-                flattened.append(f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])")
+                check = f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])"
+                flattened.append(check)
+                # to_dict does not write a skipped field, and its default fills it in.
+                if not (subarg.skip and subarg.supports_default()):
+                    required.append(check)
             # The default is used only if no key of an optional flattened dataclass is there:
             # a missing key of the others is then reported or filled in by the dataclass.
-            exists = (" or " if is_opt(arg.type) else " and ").join(flattened)
+            if is_opt(arg.type):
+                exists = " or ".join(flattened)
+            else:
+                exists = " and ".join(required or flattened)
         else:
             if arg.alias:
                 aliases = get_aliased_fields(arg)

@@ -996,24 +996,24 @@ class LRenderer:
     case: str | None
     serialize_class_var: bool = False
 
-    def render(self, arg: SeField[Any]) -> str:
+    def render(self, arg: SeField[Any], target: str = "res") -> str:
         """
         Render lvalue
         """
         if arg.flatten:
             if get_dataclass_type(arg.type) is not None:
-                return self.flatten(arg)
+                return self.flatten(arg, target)
             elif is_opt(arg.type):
                 inner = arg[0]
                 if get_dataclass_type(inner.type) is not None:
-                    return self.flatten(inner)
+                    return self.flatten(inner, target)
             elif is_flatten_dict(arg.type):
                 # Special marker for flatten dict - handled by template
                 return "__FLATTEN_DICT__"
 
-        return f'res["{arg.conv_name(self.case)}"]'
+        return f'{target}["{arg.conv_name(self.case)}"]'
 
-    def flatten(self, arg: SeField[Any]) -> str:
+    def flatten(self, arg: SeField[Any], target: str) -> str:
         """
         Render field with flatten attribute.
         """
@@ -1021,7 +1021,8 @@ class LRenderer:
         assert cls is not None
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            flattened.append(self.render(f))
+            # The value of a skipped field is assigned to a temporary dict, so it is not written.
+            flattened.append(self.render(f, "{}" if f.skip else target))
         return ", ".join(flattened)
 
 
