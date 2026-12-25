@@ -742,7 +742,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% endif -%}
   res = {}
   {% for f in fields -%}
-  {% if not (f.skip or f.skip_serializing) -%}
+  {% if lvalue(f) and not (f.skip or f.skip_serializing) -%}
   subres = {{rvalue(f)}}
   {% if lvalue(f) == '__FLATTEN_DICT__' -%}
   # Merge flattened dict into result (declared fields take precedence)
@@ -795,7 +795,8 @@ def {{func}}(obj, reuse_instances=None, convert_sets=None, skip_none=False):
   return (
   {% for f in fields -%}
   {% if not (f.skip|default(False) or f.skip_serializing|default(False)) %}
-  {{rvalue(f)}},
+  {% set value = rvalue(f) -%}
+  {% if value %}{{value}},{% endif %}
   {% endif -%}
   {% endfor -%}
   )
@@ -996,24 +997,24 @@ class LRenderer:
     case: str | None
     serialize_class_var: bool = False
 
-    def render(self, arg: SeField[Any], target: str = "res") -> str:
+    def render(self, arg: SeField[Any]) -> str:
         """
         Render lvalue
         """
         if arg.flatten:
             if get_dataclass_type(arg.type) is not None:
-                return self.flatten(arg, target)
+                return self.flatten(arg)
             elif is_opt(arg.type):
                 inner = arg[0]
                 if get_dataclass_type(inner.type) is not None:
-                    return self.flatten(inner, target)
+                    return self.flatten(inner)
             elif is_flatten_dict(arg.type):
                 # Special marker for flatten dict - handled by template
                 return "__FLATTEN_DICT__"
 
-        return f'{target}["{arg.conv_name(self.case)}"]'
+        return f'res["{arg.conv_name(self.case)}"]'
 
-    def flatten(self, arg: SeField[Any], target: str) -> str:
+    def flatten(self, arg: SeField[Any]) -> str:
         """
         Render field with flatten attribute.
         """
@@ -1021,9 +1022,10 @@ class LRenderer:
         assert cls is not None
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            # The value of a skipped field is assigned to a temporary dict, so it is not written.
-            flattened.append(self.render(f, "{}" if f.skip else target))
-        return ", ".join(flattened)
+            # `Renderer.dataclass` leaves out the value of a skipped field too.
+            if not f.skip:
+                flattened.append(self.render(f))
+        return ", ".join(filter(None, flattened))
 
 
 @dataclass
@@ -1151,8 +1153,9 @@ class Renderer:
             flattened = []
             for f in sefields(arg.type, self.serialize_class_var):
                 f.parent = arg
-                flattened.append(self.render(f))
-            return ", ".join(flattened)
+                if not f.skip:
+                    flattened.append(self.render(f))
+            return ", ".join(filter(None, flattened))
         else:
             return (
                 f"{arg.varname}.{SERDE_SCOPE}.funcs['{self.func}']({arg.varname}, "

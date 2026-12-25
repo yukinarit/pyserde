@@ -156,3 +156,40 @@ def test_skipped_key_of_flattened_dataclass_does_not_overwrite() -> None:
         leaf: Leaf = serde.field(flatten=True)
 
     assert serde.to_dict(Parent(1, Leaf(2, 3))) == {"hidden": 1, "x": 2}
+
+
+def test_skipped_field_of_flattened_dataclass_is_not_converted() -> None:
+    class Unsupported:
+        pass
+
+    @serde.serde
+    class Child:
+        name: str
+        value: Optional[Unsupported] = serde.field(default=None, skip=True)
+
+    @serde.serde
+    class Parent:
+        id: int
+        child: Child = serde.field(flatten=True)
+
+    assert serde.to_dict(Parent(1, Child("x", Unsupported()))) == {"id": 1, "name": "x"}
+    assert serde.to_tuple(Parent(1, Child("x", Unsupported()))) == (1, "x")
+
+
+def test_all_fields_of_flattened_dataclass_skipped() -> None:
+    @serde.serde
+    class Leaf:
+        a: int = serde.field(default=1, skip=True)
+
+    @serde.serde
+    class Mid:
+        leaf: Leaf = serde.field(default_factory=Leaf, flatten=True)
+        b: int = 2
+
+    @serde.serde
+    class Top:
+        leaf: Leaf = serde.field(default_factory=Leaf, flatten=True)
+        mid: Mid = serde.field(default_factory=Mid, flatten=True)
+
+    assert serde.to_dict(Top()) == {"b": 2}
+    assert serde.to_tuple(Top()) == (2,)
