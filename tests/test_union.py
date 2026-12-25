@@ -1331,7 +1331,7 @@ def test_union_directly_with_skip_none(se: Any, de: Any) -> None:
 
 
 def test_union_directly_options() -> None:
-    typ = Union[WithSet, WithDate, set[int]]
+    typ: Any = Union[WithSet, WithDate, set[int]]
 
     for se in (to_dict, to_tuple):
         assert se(WithSet({1}), typ) == {"WithSet": {"s": {1}, "o": None}}
@@ -1345,7 +1345,6 @@ def test_union_directly_options() -> None:
     class Converted:
         s: set[int]
 
-    assert to_dict(Converted({1}), Union[Converted, WithDate]) == {"Converted": {"s": [1]}}
-    assert to_dict(Converted({1}), Union[Converted, WithDate], convert_sets=False) == {
-        "Converted": {"s": {1}}
-    }
+    typ = Union[Converted, WithDate]
+    assert to_dict(Converted({1}), typ) == {"Converted": {"s": [1]}}
+    assert to_dict(Converted({1}), typ, convert_sets=False) == {"Converted": {"s": {1}}}
