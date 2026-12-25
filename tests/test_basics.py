@@ -7,6 +7,7 @@ import uuid
 import datetime
 from beartype.roar import BeartypeCallHintViolation
 from typing import (
+    Annotated,
     ClassVar,
     Generic,
     NewType,
@@ -1492,6 +1493,8 @@ DefaultDictUserId = NewType("DefaultDictUserId", DefaultDictId)
         (int, 1, int),
         (list[int], [1], list),
         (Optional[int], 1, type(None)),
+        (int | None, 1, type(None)),
+        (Annotated[int, "meta"], 1, int),
         (Union[int, str, None], "a", type(None)),
         (Union[int, str], "a", None),
         (Any, 1, None),
