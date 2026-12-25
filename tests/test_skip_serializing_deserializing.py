@@ -192,4 +192,6 @@ def test_all_fields_of_flattened_dataclass_skipped() -> None:
         mid: Mid = serde.field(default_factory=Mid, flatten=True)
 
     assert serde.to_dict(Top()) == {"b": 2}
-    assert serde.to_tuple(Top()) == (2,)
+    top = Top(mid=Mid(b=3))
+    assert serde.to_tuple(top) == ((), (), 3)
+    assert serde.from_tuple(Top, serde.to_tuple(top)) == top

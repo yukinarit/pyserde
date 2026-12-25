@@ -795,8 +795,7 @@ def {{func}}(obj, reuse_instances=None, convert_sets=None, skip_none=False):
   return (
   {% for f in fields -%}
   {% if not (f.skip|default(False) or f.skip_serializing|default(False)) %}
-  {% set value = rvalue(f) -%}
-  {% if value %}{{value}},{% endif %}
+  {{rvalue(f)}},
   {% endif -%}
   {% endfor -%}
   )
@@ -1155,7 +1154,9 @@ class Renderer:
                 f.parent = arg
                 if not f.skip:
                     flattened.append(self.render(f))
-            return ", ".join(filter(None, flattened))
+            # from_iter reads one item for a dataclass that has no fields left.
+            empty = "()" if self.func == TO_ITER else ""
+            return ", ".join(filter(None, flattened)) or empty
         else:
             return (
                 f"{arg.varname}.{SERDE_SCOPE}.funcs['{self.func}']({arg.varname}, "
