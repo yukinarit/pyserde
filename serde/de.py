@@ -1594,9 +1594,25 @@ def renderable(f: DeField[Any]) -> bool:
     return f.init and not (f.skip or f.skip_deserializing)
 
 
+def keyword_only_params(cls: type[Any]) -> set[str]:
+    """Names of the keyword-only parameters of `__init__`."""
+    code = getattr(inspect.unwrap(cls.__init__), "__code__", None)
+    if code is None:
+        return set()
+    return set(code.co_varnames[code.co_argcount :][: code.co_kwonlyargcount])
+
+
 jinja2_env = jinja2.Environment(
     loader=jinja2.DictLoader(
         {
+            "init_args": """
+      {% for f in fields if not f.kw_only %}
+      __{{f.name}},
+      {% endfor %}
+      {% for f in fields if f.kw_only %}
+      {{f.name}}=__{{f.name}},
+      {% endfor %}
+""",
             "iter": """
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
              variable_type_args=None, reuse_instances=None, deserialize_numbers=None):
@@ -1632,9 +1648,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
       return obj
   {% endif %}
     return cls(
-      {% for f in fields %}
-      __{{f.name}},
-      {% endfor %}
+      {% include "init_args" %}
     )
   except BeartypeCallHintParamViolation as e:
     raise SerdeError(e)
@@ -1732,24 +1746,12 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     ):
       obj = object.__new__(cls)
       serde_raw_init(obj,
-      {% for f in fields %}
-      {%- if f.kw_only %}
-      {{f.name}}=__{{f.name}},
-      {% else %}
-      __{{f.name}},
-      {% endif -%}
-      {% endfor %}
+      {% include "init_args" %}
       )
       return obj
   {% endif %}
     return cls(
-    {% for f in fields %}
-    {% if f.kw_only %}
-    {{f.name}}=__{{f.name}},
-    {% else %}
-    __{{f.name}},
-    {% endif %}
-    {% endfor %}
+      {% include "init_args" %}
     )
   except BeartypeCallHintParamViolation as e:
     raise SerdeError(e)
@@ -1862,7 +1864,8 @@ def render_from_iter(
         class_name=typename(cls),
     )
     serde_scope = getattr(cls, SERDE_SCOPE)
-    fields = list(filter(renderable, defields(cls)))
+    all_fields = defields(cls)
+    fields = list(filter(renderable, all_fields))
     if serde_scope.transparent:
         field = dataclasses.replace(fields[0], alias=[], rename=None, case=None)
         field.iterbased = True
@@ -1876,6 +1879,12 @@ def render_from_iter(
             rvalue=renderer.render,
         )
     else:
+        kw_params = keyword_only_params(cls)
+        if any(f.init and not renderable(f) and f.name not in kw_params for f in all_fields):
+            # A skipped positional field shifts the arguments after it. Keep them all positional.
+            kw_params = set()
+        for f in fields:
+            f.kw_only = f.name in kw_params
         res = jinja2_env.get_template("iter").render(
             func=FROM_ITER,
             serde_scope=serde_scope,
@@ -1957,11 +1966,12 @@ def render_from_dict(
     )
     serde_scope = getattr(cls, SERDE_SCOPE)
     all_fields = defields(cls)
+    kw_params = keyword_only_params(cls)
     force_kw = False
     for field in all_fields:
         if not renderable(field):
             force_kw = True
-        if force_kw:
+        if force_kw or field.name in kw_params:
             field.kw_only = True
     fields = list(filter(renderable, all_fields))
     if serde_scope.transparent:
