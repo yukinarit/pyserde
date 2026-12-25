@@ -71,6 +71,29 @@ See [examples/rename_all.py](https://github.com/yukinarit/pyserde/blob/main/exam
 
 New in v0.7.0. See [Union](union.md).
 
+### **`rename`**
+
+By default, a dataclass in a tagged union is tagged with its class name. `rename` changes the tag value used for the class, like serde-rs `#[serde(rename = "...")]` on a container.
+
+```python
+@serde(rename="A")
+class ConfigA:
+    value: str
+
+@serde(rename="B")
+class ConfigB:
+    value: int
+
+@serde(tagging=InternalTagging("type"))
+class Config:
+    items: list[ConfigA | ConfigB]
+
+assert to_json(Config([ConfigA("foo"), ConfigB(1)])) == \
+    '{"items":[{"value":"foo","type":"A"},{"value":1,"type":"B"}]}'
+```
+
+The renamed tag applies wherever the class is used in a tagged union.
+
 ### **`transparent`**
 
 When `transparent=True`, a wrapper class with a single field is (de)serialized as that field, like serde-rs `#[serde(transparent)]`.
