@@ -8,7 +8,7 @@ from typing import Any, Generic, Literal, Optional, TypeVar, Union
 
 import pytest
 
-from serde import field, from_dict, serde, to_dict, to_tuple, SerdeError
+from serde import field, from_dict, from_tuple, serde, to_dict, to_tuple, SerdeError
 from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack, to_msgpack
 from serde.yaml import from_yaml, to_yaml
@@ -880,3 +880,99 @@ def test_flatten_non_dataclass_generic_rejected() -> None:
         @serde
         class Bad(Generic[T]):
             x: NotDataclass[T] = field(flatten=True)
+
+
+@serde
+class FlatTupleInner:
+    p: int
+    q: Optional[int] = None
+
+
+@serde
+class FlatTupleOpt:
+    v: Optional[FlatTupleInner] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+@serde
+class FlatTupleFirstOpt:
+    c: Optional[int] = None
+    d: int = 0
+
+
+@serde
+class FlatTupleOptFirst:
+    v: Optional[FlatTupleFirstOpt] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+@serde
+class FlatTupleMid:
+    m: int
+    inner: Optional[FlatTupleInner] = field(default=None, flatten=True)
+
+
+@serde
+class FlatTupleOuter:
+    mid: FlatTupleMid = field(flatten=True)
+    tail: int = 9
+
+
+@serde
+class FlatTupleMulti:
+    a: Optional[FlatTupleInner] = field(default=None, flatten=True)
+    b: Optional[FlatTupleInner] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+@serde(transparent=True)
+class FlatTupleTransparent:
+    v: Optional[FlatTupleInner] = field(default=None, flatten=True)
+
+
+@serde
+class FlatTupleSkipInner:
+    a: int = field(default=1, skip=True)
+
+
+@serde
+class FlatTupleSkip:
+    v: FlatTupleSkipInner = field(flatten=True)
+    z: str = "z"
+
+
+@serde
+class FlatTupleOptSkip:
+    v: Optional[FlatTupleSkipInner] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+@pytest.mark.parametrize(
+    "obj,expected",
+    [
+        (FlatTupleOpt(FlatTupleInner(2, 3), "a"), (2, 3, "a")),
+        (FlatTupleOpt(FlatTupleInner(2, None), "a"), (2, None, "a")),
+        (FlatTupleMulti(FlatTupleInner(1, 2), FlatTupleInner(3, 4), "z"), (1, 2, 3, 4, "z")),
+        (FlatTupleOuter(FlatTupleMid(1, FlatTupleInner(2, 3)), tail=1), (1, 2, 3, 1)),
+        (FlatTupleTransparent(FlatTupleInner(1, 2)), (1, 2)),
+        (FlatTupleSkip(FlatTupleSkipInner(), "a"), (1, "a")),
+        (FlatTupleOptSkip(FlatTupleSkipInner(), "a"), (1, "a")),
+    ],
+)
+def test_flatten_tuple_offsets_round_trip(obj: Any, expected: tuple[Any, ...]) -> None:
+    assert to_tuple(obj) == expected
+    assert from_tuple(type(obj), expected) == obj
+
+
+@pytest.mark.parametrize(
+    "tup,expected",
+    [
+        ((None, "a"), FlatTupleOpt(None, "a")),
+        ((None, "a"), FlatTupleOptFirst(None, "a")),
+        ((None, None, "a"), FlatTupleMulti(None, None, "a")),
+        ((None, "a"), FlatTupleOptSkip(None, "a")),
+        (None, FlatTupleTransparent(None)),
+    ],
+)
+def test_flatten_tuple_one_item_per_field(tup: Any, expected: Any) -> None:
+    assert from_tuple(type(expected), tup) == expected

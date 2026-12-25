@@ -1115,6 +1115,8 @@ class Renderer:
     """ Disable type coercing in codegen """
     class_deserializer: ClassDeserializer | None = None
     class_name: str | None = None
+    item_count: int = 1
+    """ Number of tuple items the rendered field reads, set by `dataclass` for a flattened one """
 
     def render(self, arg: DeField[Any]) -> str:
         """
@@ -1222,9 +1224,9 @@ class Renderer:
             and not custom_deserializer_available
         ):
             # Rerender the code for default deserializer.
-            default = Renderer(
-                self.func, self.cls, None, suppress_coerce=self.suppress_coerce
-            ).render(arg)
+            renderer = Renderer(self.func, self.cls, None, suppress_coerce=self.suppress_coerce)
+            default = renderer.render(arg)
+            self.item_count = renderer.item_count
             return self.custom_class_deserializer(arg, default)
         else:
             return res
@@ -1260,6 +1262,7 @@ class Renderer:
             assert arg.datavar
             if arg.iterbased:
                 var = f"{arg.datavar}[{arg.index}:]"
+                self.item_count = getattr(arg.type, SERDE_SCOPE).de_item_count
             else:
                 var = arg.datavar
 
@@ -1630,7 +1633,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% for f in fields %}
-  __{{f.name}} = {{rvalue(arg(f,loop.index-1))}}
+  __{{f.name}} = {{rvalues[loop.index0]}}
   {% endfor %}
 
   try:
@@ -1671,8 +1674,8 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
 
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
-  fake_data = (data,)
-  __{{field.name}} = {{rvalue(field)}}
+  fake_data = {{fake_data}}
+  __{{field.name}} = {{rvalue}}
 
   try:
     return cls(
@@ -1879,12 +1882,19 @@ def render_from_iter(
         field.iterbased = True
         field.index = 0
         field.data = "fake_data"
+        rvalue = renderer.render(field)
+        serde_scope.de_item_count = renderer.item_count
+        fake_data = "(data,)"
+        if renderer.item_count > 1:
+            # A flattened dataclass with several items is written as a tuple already.
+            fake_data = "data if isinstance(data, (list, tuple)) else (data,)"
         res = jinja2_env.get_template("transparent_iter").render(
             func=FROM_ITER,
             serde_scope=serde_scope,
+            fake_data=fake_data,
             field=field,
             cls_type_vars=get_type_var_names(cls),
-            rvalue=renderer.render,
+            rvalue=rvalue,
         )
     else:
         kw_params = keyword_only_params(cls)
@@ -1893,13 +1903,28 @@ def render_from_iter(
             kw_params = set()
         for f in fields:
             f.kw_only = f.name in kw_params
+        # Read each field at its offset. A tuple that is too short for that has one item per
+        # field, e.g. (None, "a") with a single None for a flattened dataclass.
+        reads = []
+        offset = 0
+        for i, f in enumerate(fields):
+            renderer.item_count = 1
+            short = full = renderer.render(to_iter_arg(f, i))
+            if offset != i:
+                full = renderer.render(to_iter_arg(f, offset))
+            reads.append((short, full))
+            offset += renderer.item_count
+        # A class without a field to read still takes the item that to_tuple writes.
+        serde_scope.de_item_count = offset or 1
         res = jinja2_env.get_template("iter").render(
             func=FROM_ITER,
             serde_scope=serde_scope,
             fields=fields,
             cls_type_vars=get_type_var_names(cls),
-            rvalue=renderer.render,
-            arg=to_iter_arg,
+            rvalues=[
+                full if full == short else f"({full}) if len(data) >= {offset} else ({short})"
+                for short, full in reads
+            ],
             init_check=init_check and not any(f.kw_only for f in fields),
         )
 
