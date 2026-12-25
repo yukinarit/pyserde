@@ -611,6 +611,41 @@ def _key_func(key_type: Any, thisfunc: Callable[[Any, Any], Any]) -> Callable[[A
     return functools.partial(thisfunc, key_type)
 
 
+def _default_factory(typ: Any) -> Callable[[], Any] | None:
+    """
+    The `default_factory` of a `defaultdict` with values of type `typ`, or None if there
+    is no value to use for a missing key.
+
+    >>> _default_factory(list[int])
+    <class 'list'>
+    >>> _default_factory(typing.Optional[int])
+    <class 'NoneType'>
+    >>> _default_factory(typing.Union[int, str])
+    """
+    while hasattr(typ, "__supertype__"):  # NewType
+        typ = typ.__supertype__
+    if get_origin(typ) is typing.Annotated:
+        typ = get_args(typ)[0]
+    if is_union(typ):
+        return type(None) if any(is_none(t) for t in get_args(typ)) else None
+    if is_ellipsis(typ):
+        raise SerdeError("Invalid value type of defaultdict: ...")
+    factory = get_origin(typ) or typ
+    if not isinstance(factory, type) or factory is Any:
+        return None
+    if inspect.isabstract(factory):
+        # e.g. Sequence and Mapping, which are deserialized into a list and a dict.
+        return next((f for is_, f in _CONCRETE_TYPES if is_(typ)), None)
+    return factory
+
+
+_CONCRETE_TYPES: tuple[tuple[Callable[[Any], bool], type[Any]], ...] = (
+    (is_list, list),
+    (is_set, set),
+    (is_dict, dict),
+)
+
+
 def _from_obj_collection(
     c: Any,
     o: Any,
@@ -648,11 +683,8 @@ def _from_obj_collection(
                 (key(k), thisfunc(type_args(c)[1], v)) for k, v in o.items()
             )
         if is_default_dict(c):
-            f = DeField(c, "")
-            v = f.value_field()
-            origin = get_origin(v.type)
             return collections.defaultdict(
-                origin if origin else v.type,
+                _default_factory(type_args(c)[1]),
                 {key(k): thisfunc(type_args(c)[1], v) for k, v in o.items()},
             )
         return {key(k): thisfunc(type_args(c)[1], v) for k, v in o.items()}
@@ -1393,14 +1425,15 @@ class Renderer:
         elif is_default_dict(arg.type):
             k = arg.key_field()
             v = arg.value_field()
-            origin = get_origin(v.type)
-            if origin:
-                # When the callable type is of generic type e.g list.
-                # Get origin type "list" from "list[X]".
-                callable = origin.__name__
+            factory = _default_factory(v.type)
+            if factory is None:
+                callable = "None"
+            elif factory is type(None):
+                callable = "type(None)"
+            elif factory.__module__ == "collections":
+                callable = f"collections.{factory.__name__}"
             else:
-                # When the callable type is non generic type e.g int, Foo.
-                callable = v.type.__name__
+                callable = factory.__name__
             return f"collections.defaultdict({callable}, \
                     {{{self.dict_key(k)}: {self.render(v)} for k, v in {arg.data}.items()}})"
         else:

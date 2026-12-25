@@ -16,6 +16,7 @@ from typing import (
     Union,
 )
 from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
 import pytest
@@ -1479,6 +1480,47 @@ def test_defaultdict() -> None:
     dd = serde.json.from_json(defaultdict[str, list[int]], '{"k":[1,2]}')
     assert isinstance(dd, defaultdict)
     assert dd == defaultdict(list, {"k": [1, 2]})
+
+
+DefaultDictId = NewType("DefaultDictId", int)
+DefaultDictUserId = NewType("DefaultDictUserId", DefaultDictId)
+
+
+@pytest.mark.parametrize(
+    "typ,value,factory",
+    [
+        (int, 1, int),
+        (list[int], [1], list),
+        (Optional[int], 1, type(None)),
+        (Union[int, str, None], "a", type(None)),
+        (Union[int, str], "a", None),
+        (Any, 1, None),
+        (defaultdict[str, int], defaultdict(int, {"a": 1}), defaultdict),
+        (OrderedDict[str, int], OrderedDict({"a": 1}), OrderedDict),
+        (Counter[str], Counter({"a": 1}), Counter),
+        (Sequence[int], [1], list),
+        (Mapping[str, int], {"a": 1}, dict),
+        (DefaultDictId, 1, int),
+        (DefaultDictUserId, 1, int),
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("se,de", all_formats)
+def test_defaultdict_value_types(se: Any, de: Any, typ: Any, value: Any, factory: Any) -> None:
+    @serde.serde
+    class Foo:
+        v: defaultdict[str, typ]
+
+    foo = de(Foo, se(Foo(defaultdict(factory, {"k": value}))))
+    assert foo.v == {"k": value}
+    assert type(foo.v["k"]) is type(value)
+    assert foo.v.default_factory is factory
+
+    # Top level, without a dataclass field.
+    dd = de(defaultdict[str, typ], se({"k": value}))
+    assert dd == {"k": value}
+    assert type(dd["k"]) is type(value)
+    assert dd.default_factory is factory
 
 
 def test_defaultdict_invalid_value_type() -> None:
