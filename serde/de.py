@@ -696,10 +696,16 @@ def _call_generated_func(
         raise SerdeError(e) from None
 
 
+def _obj_func_name(o: Any, named: bool | None) -> str:
+    if named is None:
+        return FROM_ITER if isinstance(o, (tuple, list)) else FROM_DICT
+    return FROM_DICT if named else FROM_ITER
+
+
 def from_obj(
     c: type[T],
     o: Any,
-    named: bool,
+    named: bool | None,
     reuse_instances: bool | None,
     deserialize_numbers: Callable[[str | int], float] | None = None,
 ) -> T:
@@ -707,6 +713,8 @@ def from_obj(
     Deserialize from an object into an instance of the type specified as arg `c`.
     `c` can be either primitive type, `list`, `tuple`, `dict` or `deserialize` class.
 
+    * `named`: Read dataclasses by name (`True`) or position (`False`). `None` reads a tuple or
+      list by position and anything else by name.
     * `deserialize_numbers`: Optional callable to coerce numeric input into float (and subclasses)
       when a float target is encountered. Useful for callers that want to treat ints or strings as
       floats.
@@ -714,8 +722,10 @@ def from_obj(
 
     res: Any
 
+    func_name = _obj_func_name(o, named)
+
     # Fast path for a pyserde class: call its generated function directly.
-    func = _generated_func(c, o, FROM_DICT if named else FROM_ITER)
+    func = _generated_func(c, o, func_name)
     if func is not None:
         return _call_generated_func(func, c, o, reuse_instances, deserialize_numbers)  # type: ignore[no-any-return]
 
@@ -733,7 +743,6 @@ def from_obj(
 
     def deserializable_to_obj(cls: type[T]) -> T:
         serde_scope: Scope = getattr(cls, SERDE_SCOPE)
-        func_name = FROM_DICT if named else FROM_ITER
         res = serde_scope.funcs[func_name](
             cls,
             maybe_generic=maybe_generic,
@@ -1229,7 +1238,8 @@ class Renderer:
             index = find_generic_arg(self.cls, arg.type)
             res = (
                 f"from_obj(get_generic_arg(maybe_generic, maybe_generic_type_vars, "
-                f"variable_type_args, {index}), {arg.data}, named=True, "
+                f"variable_type_args, {index}), {arg.data}, "
+                f"named={None if arg.iterbased else True}, "
                 "reuse_instances=reuse_instances, deserialize_numbers=deserialize_numbers)"
             )
         elif is_literal(arg.type):

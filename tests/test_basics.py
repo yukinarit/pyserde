@@ -1894,6 +1894,49 @@ def test_generic_field_msgpack_named_false_round_trip() -> None:
     assert f == from_msgpack(Foo, to_msgpack(f, named=False), named=False)
 
 
+def test_generic_top_level_tuple_round_trip() -> None:
+    @serde.serde
+    class Item:
+        v: int
+
+    assert Box(Item(1)) == serde.from_tuple(Box[Item], serde.to_tuple(Box(Item(1))))
+
+
+def test_generic_tuple_hand_made_values() -> None:
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Foo:
+        box: Box[Item]
+
+    assert Box(Item(1)) == serde.from_tuple(Box[Item], ((1,),))
+    assert Box(Item(1)) == serde.from_tuple(Box[Item], ([1],))
+    assert Foo(Box(Item(1))) == serde.from_tuple(Foo, (((1,),),))
+    assert Foo(Box(Item(1))) == serde.from_tuple(Foo, (([1],),))
+
+    # Nested type arguments accept both mappings (from to_tuple) and tuples/lists.
+    assert Box([Item(1)]) == serde.from_tuple(Box[list[Item]], serde.to_tuple(Box([Item(1)])))
+    assert Box([Item(1)]) == serde.from_tuple(Box[list[Item]], ([(1,)],))
+    assert Box({"a": Item(1)}) == serde.from_tuple(
+        Box[dict[str, Item]], serde.to_tuple(Box({"a": Item(1)}))
+    )
+    assert Box({"a": Item(1)}) == serde.from_tuple(Box[dict[str, Item]], ({"a": (1,)},))
+    assert Box(Item(1)) == serde.from_tuple(Box[Optional[Item]], serde.to_tuple(Box(Item(1))))
+    assert Box(None) == serde.from_tuple(Box[Optional[Item]], serde.to_tuple(Box(None)))
+    assert Box(Item(1)) == serde.from_tuple(Box[Optional[Item]], ((1,),))
+    assert Box(Box(Item(1))) == serde.from_tuple(Box[Box[Item]], serde.to_tuple(Box(Box(Item(1)))))
+    assert Box(Box(Item(1))) == serde.from_tuple(Box[Box[Item]], (((1,),),))
+    assert Box(Box(Item(1))) == serde.from_tuple(Box[Box[Item]], (({"v": 1},),))
+
+    # Named formats keep rejecting tuples for dataclass values.
+    with pytest.raises(serde.SerdeError, match="expected a mapping"):
+        serde.from_dict(Box[Item], {"value": (1,)})
+    with pytest.raises(serde.SerdeError, match="expected a mapping"):
+        serde.from_dict(Foo, {"box": {"value": (1,)}})
+
+
 class _Pt(NamedTuple):
     x: int
     y: int
@@ -1911,11 +1954,16 @@ def test_generic_field_namedtuple_round_trip(se: Any, de: Any) -> None:
         lst: list[Box[_Pt]] = dataclasses.field(default_factory=list)
 
     f = Foo(Box(_Pt(1, 2)), Box(_Pt(3, 4)), [Box(_Pt(5, 6))])
-    assert f == de(Foo, se(f))
+    result = de(Foo, se(f))
+    assert f == result
+    # Plain tuple is the current expected result; it equals the NamedTuple.
+    assert type(result.box.value) is tuple
 
     from serde.msgpack import from_msgpack, to_msgpack
 
-    assert f == from_msgpack(Foo, to_msgpack(f, named=False), named=False)
+    msgpack_result = from_msgpack(Foo, to_msgpack(f, named=False), named=False)
+    assert f == msgpack_result
+    assert type(msgpack_result.box.value) is tuple
 
 
 @pytest.mark.parametrize("se,de", formats_except(format_json, format_yaml, format_toml))
