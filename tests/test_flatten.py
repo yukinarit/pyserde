@@ -947,6 +947,33 @@ class FlatTupleOptSkip:
     z: str = "z"
 
 
+T = TypeVar("T")
+
+
+@serde
+class FlatTupleGenericInner(Generic[T]):
+    p: T
+    q: int
+
+
+@serde
+class FlatTupleGeneric:
+    v: FlatTupleGenericInner[int] = field(flatten=True)
+    z: str = "z"
+
+
+@dataclass
+class FlatTuplePlainInner:
+    p: int
+    q: int
+
+
+@serde
+class FlatTuplePlain:
+    v: FlatTuplePlainInner = field(flatten=True)
+    z: str = "z"
+
+
 @pytest.mark.parametrize(
     "obj,expected",
     [
@@ -957,11 +984,14 @@ class FlatTupleOptSkip:
         (FlatTupleTransparent(FlatTupleInner(1, 2)), (1, 2)),
         (FlatTupleSkip(FlatTupleSkipInner(), "a"), (1, "a")),
         (FlatTupleOptSkip(FlatTupleSkipInner(), "a"), (1, "a")),
+        (FlatTupleGeneric(FlatTupleGenericInner[int](1, 2), "a"), (1, 2, "a")),
+        (FlatTuplePlain(FlatTuplePlainInner(1, 2), "a"), (1, 2, "a")),
     ],
 )
 def test_flatten_tuple_offsets_round_trip(obj: Any, expected: tuple[Any, ...]) -> None:
     assert to_tuple(obj) == expected
     assert from_tuple(type(obj), expected) == obj
+    assert from_msgpack(type(obj), to_msgpack(obj, named=False), named=False) == obj
 
 
 @pytest.mark.parametrize(
