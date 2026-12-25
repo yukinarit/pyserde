@@ -10,6 +10,7 @@ from typing import (
     ClassVar,
     Generic,
     Literal,
+    NamedTuple,
     NewType,
     Optional,
     TypeVar,
@@ -1827,8 +1828,7 @@ class Box(Generic[T_box]):
     value: T_box
 
 
-# to_tuple writes the value of a type var as a dict, which from_tuple can't read.
-@pytest.mark.parametrize("se,de", [f for f in all_formats if f not in format_tuple])
+@pytest.mark.parametrize("se,de", all_formats)
 def test_generic_field_with_concrete_type_arg(se: Any, de: Any) -> None:
     T = TypeVar("T")
     U = TypeVar("U")
@@ -1877,6 +1877,89 @@ def test_generic_field_with_concrete_type_arg(se: Any, de: Any) -> None:
 
     p = Page(box, Box(day))
     assert p == de(Page[datetime.date], se(p))
+
+
+def test_generic_field_msgpack_named_false_round_trip() -> None:
+    from serde.msgpack import from_msgpack, to_msgpack
+
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Foo:
+        box: Box[Item]
+
+    f = Foo(Box(Item(1)))
+    assert f == from_msgpack(Foo, to_msgpack(f, named=False), named=False)
+
+
+class _Pt(NamedTuple):
+    x: int
+    y: int
+
+
+# JSON, YAML and TOML give a list back for a NamedTuple, so they are not equal.
+@pytest.mark.parametrize("se,de", formats_except(format_json, format_yaml, format_toml))
+def test_generic_field_namedtuple_round_trip(se: Any, de: Any) -> None:
+    # With a NamedTuple type argument the value is read as it was written,
+    # which equals the NamedTuple.
+    @serde.serde
+    class Foo:
+        box: Box[_Pt]
+        opt: Optional[Box[_Pt]] = None
+        lst: list[Box[_Pt]] = dataclasses.field(default_factory=list)
+
+    f = Foo(Box(_Pt(1, 2)), Box(_Pt(3, 4)), [Box(_Pt(5, 6))])
+    assert f == de(Foo, se(f))
+
+    from serde.msgpack import from_msgpack, to_msgpack
+
+    assert f == from_msgpack(Foo, to_msgpack(f, named=False), named=False)
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_json, format_yaml, format_toml))
+def test_generic_field_union_with_namedtuple_round_trip(se: Any, de: Any) -> None:
+    # With Union[NamedTuple, int] the value is read as it was written.
+    @serde.serde
+    class Foo:
+        box: Box[Union[_Pt, int]]
+
+    for value in (_Pt(1, 2), 5):
+        f = Foo(Box(value))
+        assert f == de(Foo, se(f))
+
+
+def test_generic_field_union_type_arg() -> None:
+    # A union type argument keeps the raw value, so an int is still accepted for a float.
+    @serde.serde
+    class Foo:
+        a: Box[Union[str, float]]
+        b: Box[Union[float, int]]
+
+    f = Foo(Box(1), Box(1.5))
+    assert f == serde.from_dict(Foo, serde.to_dict(f))
+    assert f == serde.from_dict(Foo, serde.to_dict(f), deserialize_numbers=float)
+
+
+def test_generic_field_scope_does_not_grow() -> None:
+    # Rendering again, or calling from_dict again, must not add entries to the scope.
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Foo:
+        a: Box[Item]
+        b: Box[Item]
+        c: Box[Union[int, str]]
+
+    size = len(Foo.__serde__.de_generics)
+    data = {"a": {"value": {"v": 1}}, "b": {"value": {"v": 2}}, "c": {"value": 3}}
+    for _ in range(3):
+        assert serde.from_dict(Foo, data) == Foo(Box(Item(1)), Box(Item(2)), Box(3))
+    serde.deserialize(Foo)
+    assert len(Foo.__serde__.de_generics) == size
 
 
 @pytest.mark.parametrize("se,de", all_formats)

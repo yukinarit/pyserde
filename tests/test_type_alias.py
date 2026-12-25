@@ -342,3 +342,42 @@ def test_annotated_type_alias_unhashable_metadata(metadata: typing.Any) -> None:
     assert from_json(Item, to_json(item)) == item
     assert from_tuple(Item, to_tuple(item)) == item
     assert typing.get_args(Aliases.Number.__value__)[1] is metadata
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason=_PEP695_REASON)
+@pytest.mark.parametrize(
+    "alias,value",
+    [
+        ("type Alias = Pt", "Pt(1, 2)"),
+        ("Alias = NewType('Alias', Pt)", "Pt(1, 2)"),
+        ("type Alias = str | float", "1"),
+        ("type Alias = list[Alias] | int", "[1, [2]]"),
+        ("type Alias = list[Alias]", "[[], [[]]]"),
+        ("type Id[X] = X; type Alias = Id[Pt]", "Pt(1, 2)"),
+    ],
+)
+def test_alias_as_type_arg_keeps_raw_value(alias: str, value: str) -> None:
+    ns: dict[str, typing.Any] = {"serde": serde}
+    exec(
+        f"""
+from typing import NamedTuple, NewType
+
+class Pt(NamedTuple):
+    x: int
+    y: int
+
+{alias}
+
+@serde
+class Box[T]:
+    value: T
+
+@serde
+class Foo:
+    box: Box[Alias]
+
+foo = Foo(Box({value}))
+""",
+        ns,
+    )
+    assert ns["foo"] == from_dict(ns["Foo"], to_dict(ns["foo"]))

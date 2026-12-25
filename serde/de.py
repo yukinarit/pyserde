@@ -1106,6 +1106,25 @@ def defields(cls: type[Any]) -> list[DeField[Any]]:
     )
 
 
+def _reads_raw(typ: Any, seen: tuple[Any, ...] = ()) -> bool:
+    """
+    Test if the type is or contains a NamedTuple class or a union other than Optional, also
+    through a type alias or NewType. A type var with such a type argument keeps the raw value.
+    `seen` holds the aliases on the way here, since an alias can be recursive.
+    """
+    if is_pep695_type_alias(get_origin(typ)):
+        # Alias[int] unwraps to a value that still has the type vars of the alias.
+        return True
+    if is_pep695_type_alias(typ) or is_new_type_container(typ):
+        return typ not in seen and _reads_raw(unwrap_type_alias(typ), (*seen, typ))
+    if is_union(typ) and not is_opt(typ):
+        return True
+    origin = get_origin(typ) or typ
+    if isinstance(origin, type) and issubclass(origin, tuple) and hasattr(origin, "_fields"):
+        return True
+    return any(_reads_raw(arg, seen) for arg in get_args(typ))
+
+
 @dataclass
 class Renderer:
     """
@@ -1210,7 +1229,7 @@ class Renderer:
             index = find_generic_arg(self.cls, arg.type)
             res = (
                 f"from_obj(get_generic_arg(maybe_generic, maybe_generic_type_vars, "
-                f"variable_type_args, {index}), {arg.data}, named={not arg.iterbased}, "
+                f"variable_type_args, {index}), {arg.data}, named=True, "
                 "reuse_instances=reuse_instances, deserialize_numbers=deserialize_numbers)"
             )
         elif is_literal(arg.type):
@@ -1270,11 +1289,13 @@ class Renderer:
 
         generic = cast(Any, arg.type)[tuple(arg.type_args)] if arg.type_args else None
 
-        if self.cls and generic and not generic.__parameters__:
+        if self.cls and generic and not generic.__parameters__ and not _reads_raw(generic):
             # e.g. Foo[Bar]: the arguments don't depend on the type vars of this class.
             generics = getattr(self.cls, SERDE_SCOPE).de_generics
-            generics.append(generic)
-            generic_opts = f"maybe_generic=serde_scope.de_generics[{len(generics) - 1}]"
+            if generic not in generics:
+                generics.append(generic)
+            index = generics.index(generic)
+            generic_opts = f"maybe_generic=serde_scope.de_generics[{index}]"
         else:
             type_args_str = [str(t).lstrip("~") for t in arg.type_args] if arg.type_args else None
             generic_opts = (
