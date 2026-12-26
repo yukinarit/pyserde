@@ -21,6 +21,18 @@ log = logging.getLogger("test")
 serde.init(True)
 
 
+def test_literal_with_apostrophe() -> None:
+    @serde.serde
+    class Choice:
+        answer: Literal["don't know", "yes"]
+
+    choice = Choice("don't know")
+    assert serde.from_dict(Choice, serde.to_dict(choice)) == choice
+    assert serde.from_tuple(Choice, serde.to_tuple(choice)) == choice
+    with pytest.raises(serde.SerdeError, match="don't know"):
+        serde.from_dict(Choice, {"answer": "no"})
+
+
 @serde.serde
 @dataclass(unsafe_hash=True)
 class LitInt:
