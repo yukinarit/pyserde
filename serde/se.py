@@ -425,7 +425,8 @@ def _generated_func(o: Any, func_name: str) -> Callable[..., Any] | None:
     and no global class serializer is registered for its class, else None. Calling it
     gives the same result as the full path of `to_obj`, without its checks.
     """
-    scope: Scope | None = getattr(o, SERDE_SCOPE, None)
+    # Not getattr: a subclass without its own scope inherits the parent's.
+    scope: Scope | None = type(o).__dict__.get(SERDE_SCOPE)
     if scope is None:
         return None
     if GLOBAL_CLASS_SERIALIZER and find_global_class_serializer(type(o)) is not None:

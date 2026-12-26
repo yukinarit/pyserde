@@ -1140,6 +1140,109 @@ def test_plain_dataclass_subclass_of_serde_class(se: Any, de: Any) -> None:
     assert base == de(Base, se(base))
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_plain_dataclass_subclass_of_serde_class_direct(se: Any, de: Any) -> None:
+    from dataclasses import dataclass
+
+    @serde.serde
+    class Base:
+        a: int
+
+    # Serialize first, without any enclosing @serde class pre-registering DerivedSeFirst.
+    @dataclass
+    class DerivedSeFirst(Base):
+        b: str
+        c: int = 2
+
+    derived = DerivedSeFirst(1, "x", 3)
+    serialized = se(derived)
+    assert de(DerivedSeFirst, serialized) == derived
+
+    # Deserialize first on a fresh subclass whose scope has not been generated yet.
+    @dataclass
+    class DerivedDeFirst(Base):
+        b: str
+        c: int = 2
+
+    @serde.serde
+    class Reference:
+        a: int
+        b: str
+        c: int = 2
+
+    payload = se(Reference(1, "x", 3))
+    restored = de(DerivedDeFirst, payload)
+    assert restored == DerivedDeFirst(1, "x", 3)
+    assert se(restored) == payload
+
+    # Multi-level plain subclassing after the intermediate class is already registered.
+    @dataclass
+    class Mid(Base):
+        b: str
+
+    @dataclass
+    class Leaf(Mid):
+        c: int
+
+    mid = Mid(1, "m")
+    assert de(Mid, se(mid)) == mid
+    leaf = Leaf(1, "m", 3)
+    assert de(Leaf, se(leaf)) == leaf
+
+    # Base class keeps its own generated code.
+    base = Base(1)
+    assert de(Base, se(base)) == base
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+def test_plain_dataclass_subclass_of_serde_class_containers(se: Any, de: Any) -> None:
+    from dataclasses import dataclass
+
+    @serde.serde
+    class Base:
+        a: int
+
+    @dataclass
+    class DerivedList(Base):
+        b: str
+
+    @dataclass
+    class DerivedOpt(Base):
+        b: str
+
+    @dataclass
+    class DerivedDict(Base):
+        b: str
+
+    items = [DerivedList(1, "x")]
+    assert de(list[DerivedList], se(items)) == items
+
+    opt_val = DerivedOpt(1, "y")
+    assert de(Optional[DerivedOpt], se(opt_val)) == opt_val
+    assert de(Optional[DerivedOpt], se(None)) is None
+
+    mapping = {"k": DerivedDict(1, "z")}
+    assert de(dict[str, DerivedDict], se(mapping)) == mapping
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_plain_dataclass_subclass_of_generic_serde_class(se: Any, de: Any) -> None:
+    from dataclasses import dataclass
+
+    T = TypeVar("T")
+
+    @serde.serde
+    class Base(Generic[T]):
+        a: T
+
+    @dataclass
+    class Derived(Base[T]):
+        b: str
+
+    derived = Derived(1, "x")
+    assert de(Derived[int], se(derived)) == derived
+
+
 @pytest.mark.parametrize("se,de", format_msgpack)
 def test_duplicate_decorators(se: Any, de: Any) -> None:
     from dataclasses import dataclass
