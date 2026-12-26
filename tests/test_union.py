@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import logging
 import uuid
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from serde import (
 )
 from serde.json import from_json, to_json
 
-from .common import format_toml, formats_except
+from .common import all_formats, format_toml, formats_except
 
 logging.basicConfig(level=logging.WARNING)
 logger.setLevel(logging.DEBUG)
@@ -1291,3 +1292,59 @@ def test_union_with_none_in_containers_wrong_value() -> None:
 
     with pytest.raises(SerdeError, match=r"Can not deserialize 1\.5 of type float"):
         from_dict(Bar, {"ids": [None, 1.5]})
+
+
+@serde
+class WithSet:
+    s: set[int]
+    o: Optional[int] = None
+
+
+@serde
+class WithDate:
+    d: datetime.date
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+@pytest.mark.parametrize(
+    "typ",
+    [
+        Union[WithSet, WithDate],
+        InternalTagging("type", Union[WithSet, WithDate]),
+        AdjacentTagging("type", "content", Union[WithSet, WithDate]),
+        Untagged(Union[WithSet, WithDate]),
+    ],
+)
+def test_union_directly_with_set(se: Any, de: Any, typ: Any) -> None:
+    # The formats convert sets to lists. A top-level Union has to do the same.
+    assert de(typ, se(WithSet({1, 2}, 3), typ)) == WithSet({1, 2}, 3)
+    assert de(typ, se(WithDate(datetime.date(2020, 1, 2)), typ)) == WithDate(
+        datetime.date(2020, 1, 2)
+    )
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_union_directly_with_skip_none(se: Any, de: Any) -> None:
+    # TOML can't store None, so to_toml fails if skip_none is lost.
+    typ = Union[WithSet, WithDate]
+    assert de(typ, se(WithSet({1}), typ, skip_none=True)) == WithSet({1})
+
+
+def test_union_directly_options() -> None:
+    typ: Any = Union[WithSet, WithDate, set[int]]
+
+    for se in (to_dict, to_tuple):
+        assert se(WithSet({1}), typ) == {"WithSet": {"s": {1}, "o": None}}
+        assert se(WithSet({1}), typ, convert_sets=True) == {"WithSet": {"s": [1], "o": None}}
+        assert se(WithSet({1}), typ, skip_none=True) == {"WithSet": {"s": {1}}}
+        assert se({1}, typ) == {1}
+        assert se({1}, typ, convert_sets=True) == [1]
+
+    # The default of the class is used, like without a Union.
+    @serde(convert_sets_default=True)
+    class Converted:
+        s: set[int]
+
+    typ = Union[Converted, WithDate]
+    assert to_dict(Converted({1}), typ) == {"Converted": {"s": [1]}}
+    assert to_dict(Converted({1}), typ, convert_sets=False) == {"Converted": {"s": {1}}}
