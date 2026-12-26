@@ -452,3 +452,75 @@ def test_set_of_frozensets() -> None:
     keys = Keys({frozenset({1}): 1})
     assert to_dict(keys) == {"d": {frozenset({1}): 1}}
     assert from_dict(Keys, to_dict(keys)) == keys
+
+
+def test_enum_value_inline() -> None:
+    # The value of a member of the field's Enum class is read inline. Other values go
+    # through enum_value, as before.
+    from serde import SerdeError, disabled
+    from serde.compat import is_enum
+
+    class Status(enum.Enum):
+        PENDING = "pending"
+        SHIPPED = "shipped"
+
+    class Nested(enum.Enum):
+        A = Status.PENDING
+
+    class Code(enum.IntEnum):
+        OK = 200
+
+    class NestedInt(enum.Enum):
+        A = Code.OK
+
+    class Perm(enum.Flag):
+        R = 1
+        W = 2
+
+    # is_enum is cached, and the cache finds an earlier call with an equal value that
+    # is not an int: after this call, is_enum(Code.OK) returns False. The nested
+    # IntEnum value must still be found.
+    assert not is_enum(200.0)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+    assert not is_enum(Code.OK)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+
+    @serde(type_check=disabled)
+    class Foo:
+        status: Status
+        statuses: list[Status]
+        by_status: dict[Status, int]
+        nested: Nested
+        nested_int: NestedInt
+        code: Code
+        perm: Perm
+
+    foo = Foo(
+        Status.SHIPPED,
+        [Status.PENDING],
+        {Status.SHIPPED: 1},
+        Nested.A,
+        NestedInt.A,
+        Code.OK,
+        Perm.R | Perm.W,
+    )
+    expected = {
+        "status": "shipped",
+        "statuses": ["pending"],
+        "by_status": {"shipped": 1},
+        "nested": "pending",
+        "nested_int": 200,
+        "code": 200,
+        "perm": 3,
+    }
+    assert to_dict(foo) == expected
+    assert to_tuple(foo) == tuple(expected.values())
+    # Code.OK == 200, so check the type too.
+    assert type(to_dict(foo)["nested_int"]) is int
+    assert type(to_dict(foo)["code"]) is int
+
+    # A value that is not a member is converted by the Enum class, as before.
+    foo = Foo("pending", ["shipped"], {}, Nested.A, NestedInt.A, 200, 1)  # type: ignore[arg-type]
+    d = to_dict(foo)
+    assert d["status"] == "pending" and d["statuses"] == ["shipped"]
+    assert d["code"] == 200 and d["perm"] == 1
+    with pytest.raises(SerdeError):
+        to_dict(Foo("bad", [], {}, Nested.A, NestedInt.A, Code.OK, Perm.R))  # type: ignore[arg-type]

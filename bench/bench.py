@@ -9,12 +9,14 @@ import timeit
 from dataclasses import dataclass, field
 from pathlib import Path
 from platform import python_implementation
+from types import SimpleNamespace
 from collections.abc import Callable
 from typing import Any
 
 import click
 import data
 import dataclasses_class as dc
+import models
 import pyserde_class as ps  # noqa: F401
 import pyserde_dc_class as pdc  # noqa: F401
 import pyserde_nt_class as pn  # noqa: F401
@@ -180,6 +182,16 @@ def same_data(expected: Any) -> Callable[[Any], None]:
     return lambda actual: assert_same(data.plain(actual), data.plain(expected))
 
 
+def defined(shape: str) -> Callable[[Any], None]:
+    """For `codegen`: the result has the classes of `shape`, and no others."""
+
+    def check(actual: Any) -> None:
+        assert isinstance(actual, SimpleNamespace), f"expected a SimpleNamespace, got {actual!r}"
+        assert set(vars(actual)) == set(models.SHAPE_CLASSES[shape]), f"classes {vars(actual)}"
+
+    return check
+
+
 # What each case must return, for each shape. The tuple from the standard library is
 # the expected tuple.
 TESTCASES: dict[str, dict[str, Callable[[Any], None]]] = {
@@ -193,6 +205,7 @@ TESTCASES: dict[str, dict[str, Callable[[Any], None]]] = {
         if s not in ("generic", "class-union")
     },
     "asdict": {s: same_data(json.loads(data.JSON[s])) for s in data.SHAPES},
+    "codegen": {s: defined(s) for s in data.SHAPES},
 }
 
 

@@ -25,6 +25,7 @@ CASES = {
     "de": "Deserialize a JSON string to an object (`from_json`).",
     "astuple": "Convert an object to a tuple (`to_tuple`).",
     "asdict": "Convert an object to a dict (`to_dict`).",
+    "codegen": "Define the classes of the shape (the code a library makes per class).",
 }
 
 RUNNERS = {

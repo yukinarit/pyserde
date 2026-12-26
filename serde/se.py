@@ -7,9 +7,11 @@ from __future__ import annotations
 import abc
 import copy
 import dataclasses
+import enum
 import functools
 import typing
 import itertools
+import re
 import jinja2
 from dataclasses import dataclass, is_dataclass
 from typing import Any, Generic, Literal, TypeVar
@@ -394,6 +396,11 @@ def is_dataclass_without_se(cls: type[Any]) -> bool:
     scope: Scope | None = getattr(cls, SERDE_SCOPE)
     if not scope:
         return True
+    # A plain dataclass that subclasses a pyserde class inherits the parent's scope.
+    # The parent's generated code doesn't know the subclass fields, so the subclass
+    # needs its own code.
+    if scope.cls is not (cls if isinstance(cls, type) else type(cls)):
+        return True
     return TO_DICT not in scope.funcs
 
 
@@ -738,7 +745,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% endif -%}
   res = {}
   {% for f in fields -%}
-  {% if not (f.skip or f.skip_serializing) -%}
+  {% if lvalue(f) and not (f.skip or f.skip_serializing) -%}
   subres = {{rvalue(f)}}
   {% if lvalue(f) == '__FLATTEN_DICT__' -%}
   # Merge flattened dict into result (declared fields take precedence)
@@ -1017,8 +1024,10 @@ class LRenderer:
         assert cls is not None
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            flattened.append(self.render(f))
-        return ", ".join(flattened)
+            # `Renderer.dataclass` leaves out the value of a skipped field too.
+            if not f.skip:
+                flattened.append(self.render(f))
+        return ", ".join(filter(None, flattened))
 
 
 @dataclass
@@ -1146,8 +1155,11 @@ class Renderer:
             flattened = []
             for f in sefields(arg.type, self.serialize_class_var):
                 f.parent = arg
-                flattened.append(self.render(f))
-            return ", ".join(flattened)
+                if not f.skip:
+                    flattened.append(self.render(f))
+            # from_iter reads one item for a dataclass that has no fields left.
+            empty = "()" if self.func == TO_ITER else ""
+            return ", ".join(filter(None, flattened)) or empty
         else:
             return (
                 f"{arg.varname}.{SERDE_SCOPE}.funcs['{self.func}']({arg.varname}, "
@@ -1280,7 +1292,16 @@ class Renderer:
             )
 
     def enum(self, arg: SeField[Any]) -> str:
-        return f"enum_value({typename(arg.type)}, {arg.varname})"
+        name = typename(arg.type)
+        var = arg.varname
+        call = f"enum_value({name}, {var})"
+        # isinstance, not is_enum: is_enum is cached, and the cache finds an IntEnum
+        # member equal to an int that was checked before.
+        members = typing.cast(type[enum.Enum], arg.type)
+        if not _SIMPLE_VAR.fullmatch(var) or any(isinstance(m.value, enum.Enum) for m in members):
+            return call
+        # enum_value returns the value of a member of this class: skip the call.
+        return f"({var}.value if {var}.__class__ is {name} else {call})"
 
     def primitive(self, arg: SeField[Any]) -> str:
         """
@@ -1331,6 +1352,10 @@ class Renderer:
         return f"{arg.varname}"
 
 
+# A value in the generated code that can be read more than once: a name such as `v`,
+# an attribute such as `obj.a`, or an item such as `obj.a[0]`.
+_SIMPLE_VAR = re.compile(r'[A-Za-z_]\w*(\.\w+|\[\d+\]|\["[^"\\]*"\])*')
+
 _PLAIN_TYPES = {int: "int", str: "str", float: "float", bool: "bool", type(None): "NoneType"}
 
 
@@ -1359,10 +1384,12 @@ def enum_value(cls: Any, e: Any) -> Any:
     """
     Helper function to get value from enum or enum compatible value.
     """
-    if is_enum(e):
+    # isinstance, not is_enum: is_enum is cached, and the cache can return the result of
+    # an earlier call with an equal value, e.g. 200.0 for an IntEnum member of value 200.
+    if isinstance(e, enum.Enum):
         v = e.value
         # Recursively get value of Nested enum.
-        if is_enum(v):
+        if isinstance(v, enum.Enum):
             return enum_value(v.__class__, v)
         else:
             return v
