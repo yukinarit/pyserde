@@ -6,6 +6,7 @@ from typing import Any, Literal, Optional, Union
 import pytest
 
 import serde
+from serde.json import from_json, to_json
 
 from .common import (
     all_formats,
@@ -36,6 +37,19 @@ def test_quoted_literals(se: Any, de: Any) -> None:
 
 
 @pytest.mark.parametrize("se,de", all_formats)
+def test_escaped_literals(se: Any, de: Any) -> None:
+    @serde.serde
+    class Text:
+        value: Literal["a\\b", "line\nbreak"]
+        comment: Optional[Literal["a\\b", "line\nbreak"]] = None
+
+    for text in (Text("a\\b", "line\nbreak"), Text("line\nbreak")):
+        assert de(Text, se(text)) == text
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(Text, {"value": "no"})
+
+
+@pytest.mark.parametrize("se,de", all_formats)
 def test_quoted_literal_union(se: Any, de: Any) -> None:
     @serde.serde
     class Answer:
@@ -45,6 +59,15 @@ def test_quoted_literal_union(se: Any, de: Any) -> None:
         assert de(Answer, se(answer)) == answer
     with pytest.raises(serde.SerdeError, match="don't know"):
         serde.from_dict(Answer, {"value": "no"})
+
+
+def test_quoted_literal_union_top_level() -> None:
+    union = Union[Literal["don't know", 'say "hi"'], int]
+
+    for value in ("don't know", 'say "hi"', 42):
+        assert from_json(union, to_json(value, cls=union)) == value
+    with pytest.raises(serde.SerdeError, match="don't know"):
+        from_json(union, '"no"')
 
 
 @serde.serde
