@@ -195,3 +195,135 @@ def test_all_fields_of_flattened_dataclass_skipped() -> None:
     top = Top(mid=Mid(b=3))
     assert serde.to_tuple(top) == ((), (), 3)
     assert serde.from_tuple(Top, serde.to_tuple(top)) == top
+
+
+@serde.serde
+class Account:
+    user: str
+    password: str = serde.field(default="", skip_serializing=True)
+    note: str = serde.field(default="", skip_if_false=True)
+    level: int = serde.field(default=1, skip_if_default=True)
+
+
+@serde.serde
+class Session:
+    # The same names as in Account, with other predicates.
+    level: int = serde.field(default=7, skip_if_default=True)
+    account: Account = serde.field(default_factory=lambda: Account("nobody"), flatten=True)
+
+
+@serde.serde
+class OptionalSession:
+    id: int
+    account: Optional[Account] = serde.field(default=None, flatten=True)
+
+
+@serde.serde
+class OuterSession:
+    session: OptionalSession = serde.field(flatten=True)
+
+
+def test_skip_serializing_and_skip_if_in_flattened_dataclass() -> None:
+    hidden = Account("bob", "hunter2")
+    shown = Account("bob", "hunter2", "hi", 2)
+    assert serde.to_dict(OptionalSession(1, hidden)) == {"id": 1, "user": "bob"}
+    assert serde.to_dict(OptionalSession(1, None)) == {"id": 1}
+    expected = {"id": 1, "user": "bob", "note": "hi", "level": 2}
+    assert serde.to_dict(OptionalSession(1, shown)) == expected
+    assert serde.to_dict(OuterSession(OptionalSession(1, shown))) == expected
+    assert serde.to_dict(OuterSession(OptionalSession(1, hidden))) == {"id": 1, "user": "bob"}
+    assert "hunter2" not in serde.to_tuple(OptionalSession(1, shown))
+
+
+def test_skip_if_of_flattened_dataclass_uses_its_own_predicate() -> None:
+    @serde.serde
+    class Inner:
+        level: int = serde.field(default=1, skip_if_default=True)
+
+    @serde.serde
+    class Outer:
+        inner: Inner = serde.field(flatten=True)
+        other: int = 0
+
+    @serde.serde
+    class SameName:
+        level: Inner = serde.field(flatten=True)
+
+    assert serde.to_dict(Outer(Inner(1))) == {"other": 0}
+    assert serde.to_dict(Outer(Inner(7))) == {"level": 7, "other": 0}
+    assert serde.to_dict(SameName(Inner(1))) == {}
+    assert serde.to_dict(SameName(Inner(7))) == {"level": 7}
+    # The predicate of Session.level is `== 7`, the one of Account.level is `== 1`.
+    assert serde.to_dict(Session(7, Account("bob", level=1))) == {"user": "bob"}
+    assert serde.to_dict(Session(7, Account("bob", level=7))) == {"user": "bob", "level": 7}
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+def test_skip_serializing_and_skip_if_in_flattened_dataclass_round_trip(se: Any, de: Any) -> None:
+    for account in [Account("bob"), Account("bob", note="hi"), Account("bob", level=2)]:
+        assert de(OptionalSession, se(OptionalSession(1, account))) == OptionalSession(1, account)
+    # The other values must not be replaced by the default of `account`.
+    session = Session(7, Account("bob", note="hi"))
+    assert de(Session, se(session)) == session
+
+
+def test_flattened_dataclass_with_only_omittable_fields() -> None:
+    @serde.serde
+    class Inner:
+        a: int = serde.field(default=0, skip_if_default=True)
+        b: int = serde.field(default=0, skip_if_default=True)
+
+    @serde.serde
+    class Outer:
+        inner: Inner = serde.field(default_factory=Inner, flatten=True)
+
+    for obj in [Outer(), Outer(Inner(1, 0)), Outer(Inner(0, 2))]:
+        assert serde.from_dict(Outer, serde.to_dict(obj)) == obj
+
+
+@serde.serde
+class Member:
+    name: str
+    role: str = serde.field(default="user", skip_deserializing=True)
+    title: str = ""
+
+
+@serde.serde
+class Group:
+    member: Member = serde.field(flatten=True)
+    size: int
+
+
+def test_from_tuple_does_not_fill_skipped_field() -> None:
+    # The item of `role` is ignored.
+    assert serde.from_tuple(Member, ("bob", "admin", "Dr")) == Member("bob", "user", "Dr")
+    # A tuple without the item of `role`.
+    assert serde.from_tuple(Member, ("bob", "admin")) == Member("bob", "user", "admin")
+    group = Group(Member("bob", "admin", "Dr"), 3)
+    assert serde.from_tuple(Group, serde.to_tuple(group)) == Group(Member("bob", "user", "Dr"), 3)
+
+
+def test_from_msgpack_unnamed_does_not_fill_skipped_field() -> None:
+    from serde.msgpack import from_msgpack, to_msgpack
+
+    data = to_msgpack(Member("bob", "admin", "Dr"), named=False)
+    assert from_msgpack(Member, data, named=False) == Member("bob", "user", "Dr")
+
+
+def test_from_tuple_skip_and_init_false() -> None:
+    @serde.serde
+    class Skip:
+        a: int
+        b: int = serde.field(default=5, skip=True)
+        c: int = 9
+
+    @serde.serde
+    class InitFalse:
+        a: int
+        b: int = serde.field(default=5, init=False)
+        c: int = 9
+
+    assert serde.to_tuple(Skip(1, 2, 3)) == (1, 3)
+    assert serde.from_tuple(Skip, (1, 3)) == Skip(1, 5, 3)
+    assert serde.from_tuple(InitFalse, serde.to_tuple(InitFalse(1, 3))) == InitFalse(1, 3)
+    assert serde.from_tuple(InitFalse, (1, 3)) == InitFalse(1, 3)
