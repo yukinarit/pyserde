@@ -7,9 +7,11 @@ from __future__ import annotations
 import abc
 import copy
 import dataclasses
+import enum
 import functools
 import typing
 import itertools
+import re
 import jinja2
 from dataclasses import dataclass, is_dataclass
 from typing import Any, Generic, Literal, TypeVar
@@ -39,6 +41,7 @@ from .compat import (
     is_bare_list,
     is_bare_opt,
     is_bare_set,
+    is_frozen_set,
     is_bare_tuple,
     is_class_var,
     is_counter,
@@ -394,6 +397,11 @@ def is_dataclass_without_se(cls: type[Any]) -> bool:
     scope: Scope | None = getattr(cls, SERDE_SCOPE)
     if not scope:
         return True
+    # A plain dataclass that subclasses a pyserde class inherits the parent's scope.
+    # The parent's generated code doesn't know the subclass fields, so the subclass
+    # needs its own code.
+    if scope.cls is not (cls if isinstance(cls, type) else type(cls)):
+        return True
     return TO_DICT not in scope.funcs
 
 
@@ -473,7 +481,7 @@ def to_obj(
         # pyserde generates a wrapper (de)serializable dataclass on the fly,
         # and use it to serialize the object.
         if c and is_union(c) and not is_opt(c):
-            return CACHE.serialize_union(c, o)
+            return CACHE.serialize_union(c, o, convert_sets, skip_none)
 
         if o is None:
             return None
@@ -738,7 +746,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% endif -%}
   res = {}
   {% for f in fields -%}
-  {% if not (f.skip or f.skip_serializing) -%}
+  {% if lvalue(f) and not (f.skip or f.skip_serializing) -%}
   subres = {{rvalue(f)}}
   {% if lvalue(f) == '__FLATTEN_DICT__' -%}
   # Merge flattened dict into result (declared fields take precedence)
@@ -841,7 +849,7 @@ def {{func}}(obj, reuse_instances, convert_sets, skip_none=False):
                    repr(obj) + \
                    " of type " + \
                    typename(type(obj)) + \
-                   " for {{union_name}}")
+                   {{repr(" for " + union_name)}})
 """,
         }
     )
@@ -980,6 +988,7 @@ def render_union_func(
         arg=lambda x: SeField(x, "obj"),
         rvalue=renderer.render,
         typename=typename,
+        repr=repr,
     )
 
 
@@ -1019,8 +1028,10 @@ class LRenderer:
         lrenderer = LRenderer(getattr(cls, SERDE_SCOPE).se_rename_all, self.serialize_class_var)
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            flattened.append(lrenderer.render(f))
-        return ", ".join(flattened)
+            # `Renderer.dataclass` leaves out the value of a skipped field too.
+            if not f.skip:
+                flattened.append(lrenderer.render(f))
+        return ", ".join(filter(None, flattened))
 
 
 @dataclass
@@ -1107,7 +1118,7 @@ class Renderer:
         elif is_none(arg.type):
             res = "None"
         elif is_any(arg.type) or is_bearable(arg.type, TypeVar):  # type: ignore[arg-type]  # pyright: ignore
-            res = f"to_obj({arg.varname}, True, False, False, skip_none, typing.Any)"
+            res = f"to_obj({arg.varname}, True, False, convert_sets, skip_none, typing.Any)"
         elif is_generic(arg.type):
             origin = get_origin(arg.type)
             assert origin
@@ -1148,8 +1159,11 @@ class Renderer:
             flattened = []
             for f in sefields(arg.type, self.serialize_class_var):
                 f.parent = arg
-                flattened.append(self.render(f))
-            return ", ".join(flattened)
+                if not f.skip:
+                    flattened.append(self.render(f))
+            # from_iter reads one item for a dataclass that has no fields left.
+            empty = "()" if self.func == TO_ITER else ""
+            return ", ".join(filter(None, flattened)) or empty
         else:
             return (
                 f"{arg.varname}.{SERDE_SCOPE}.funcs['{self.func}']({arg.varname}, "
@@ -1197,13 +1211,15 @@ class Renderer:
             earg = arg[0]
             earg.name = "v"
             rvalue = self.render(earg)
+            # A frozenset stays a frozenset: it may be an item of a set.
+            ctor = "frozenset" if is_frozen_set(arg.type) else "set"
             if rvalue == "v":
-                return f"list({arg.varname}) if convert_sets else set({arg.varname})"
+                return f"list({arg.varname}) if convert_sets else {ctor}({arg.varname})"
             comp = (
                 f"[{rvalue} for v in {arg.varname}] "
-                f"if convert_sets else set({rvalue} for v in {arg.varname})"
+                f"if convert_sets else {ctor}({rvalue} for v in {arg.varname})"
             )
-            copy = f"(list({arg.varname}) if convert_sets else set({arg.varname}))"
+            copy = f"(list({arg.varname}) if convert_sets else {ctor}({arg.varname}))"
             return self._copy_plain_union(earg, rvalue, arg.varname, copy, f"({comp})")
 
     def deque(self, arg: SeField[Any]) -> str:
@@ -1280,7 +1296,16 @@ class Renderer:
             )
 
     def enum(self, arg: SeField[Any]) -> str:
-        return f"enum_value({typename(arg.type)}, {arg.varname})"
+        name = typename(arg.type)
+        var = arg.varname
+        call = f"enum_value({name}, {var})"
+        # isinstance, not is_enum: is_enum is cached, and the cache finds an IntEnum
+        # member equal to an int that was checked before.
+        members = typing.cast(type[enum.Enum], arg.type)
+        if not _SIMPLE_VAR.fullmatch(var) or any(isinstance(m.value, enum.Enum) for m in members):
+            return call
+        # enum_value returns the value of a member of this class: skip the call.
+        return f"({var}.value if {var}.__class__ is {name} else {call})"
 
     def primitive(self, arg: SeField[Any]) -> str:
         """
@@ -1331,6 +1356,10 @@ class Renderer:
         return f"{arg.varname}"
 
 
+# A value in the generated code that can be read more than once: a name such as `v`,
+# an attribute such as `obj.a`, or an item such as `obj.a[0]`.
+_SIMPLE_VAR = re.compile(r'[A-Za-z_]\w*(\.\w+|\[\d+\]|\["[^"\\]*"\])*')
+
 _PLAIN_TYPES = {int: "int", str: "str", float: "float", bool: "bool", type(None): "NoneType"}
 
 
@@ -1359,10 +1388,12 @@ def enum_value(cls: Any, e: Any) -> Any:
     """
     Helper function to get value from enum or enum compatible value.
     """
-    if is_enum(e):
+    # isinstance, not is_enum: is_enum is cached, and the cache can return the result of
+    # an earlier call with an equal value, e.g. 200.0 for an IntEnum member of value 200.
+    if isinstance(e, enum.Enum):
         v = e.value
         # Recursively get value of Nested enum.
-        if is_enum(v):
+        if isinstance(v, enum.Enum):
             return enum_value(v.__class__, v)
         else:
             return v

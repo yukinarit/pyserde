@@ -8,7 +8,7 @@ from typing import Any, Generic, Literal, Optional, TypeVar, Union
 
 import pytest
 
-from serde import field, from_dict, serde, to_dict, to_tuple, SerdeError
+from serde import field, from_dict, from_tuple, serde, to_dict, to_tuple, SerdeError
 from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack, to_msgpack
 from serde.yaml import from_yaml, to_yaml
@@ -168,6 +168,22 @@ def test_flatten_optional_with_none_field(se: Any, de: Any) -> None:
 
 
 @pytest.mark.parametrize("se,de", flatten_none_formats)
+def test_flatten_optional_with_rename_all_and_none_field(se: Any, de: Any) -> None:
+    @serde(rename_all="pascalcase")
+    class Inner:
+        x_y: Optional[int]
+        p_q: int
+
+    @serde(rename_all="camelcase")
+    class Outer:
+        inner: Optional[Inner] = field(flatten=True, default=None)
+
+    outer = Outer(Inner(None, 2))
+    assert to_dict(outer) == {"XY": None, "PQ": 2}
+    assert de(Outer, se(outer)) == outer
+
+
+@pytest.mark.parametrize("se,de", flatten_none_formats)
 def test_flatten_optional_with_renamed_field(se: Any, de: Any) -> None:
     @serde
     class Bar:
@@ -182,6 +198,73 @@ def test_flatten_optional_with_renamed_field(se: Any, de: Any) -> None:
     # The keys are the renamed ones, so a None field must not hide the dataclass
     f = Foo(a=1, bar=Bar(c=None, d=2))
     assert de(Foo, se(f)) == f
+
+
+def test_flatten_optional_nested_rename_all() -> None:
+    @serde
+    class Leaf:
+        value: int = field(alias=["v"])  # type: ignore
+
+    @serde(rename_all="pascalcase")
+    class Mid:
+        value: Leaf = field(flatten=True)
+
+    @serde
+    class Top:
+        mid: Optional[Mid] = field(flatten=True, default=None)
+
+    top = Top(Mid(Leaf(2)))
+    assert to_dict(top) == {"value": 2}
+    assert from_dict(Top, {"value": 2}) == top
+    assert from_dict(Top, {"v": 2}) == top
+
+
+def test_flatten_optional_rename_all_skipped_key() -> None:
+    @serde(rename_all="pascalcase")
+    class Child:
+        x: int
+        hidden: int = field(skip=True, default=0)
+
+    @serde(rename_all="pascalcase")
+    class Parent:
+        hidden: int
+        child: Optional[Child] = field(flatten=True, default=None)
+
+    # The parent's key alone must not cause a child to be constructed.
+    assert from_dict(Parent, {"Hidden": 1}) == Parent(1)
+    assert from_dict(Parent, {"Hidden": 1, "X": 2}) == Parent(1, Child(2))
+
+
+def test_flatten_optional_key_skipped_only_on_input() -> None:
+    @serde
+    class Child:
+        marker: int = field(default=1, skip_deserializing=True)
+
+    @serde
+    class Parent:
+        child: Optional[Child] = field(flatten=True, default=None)
+
+    parent = Parent(Child())
+    assert to_dict(parent) == {"marker": 1}
+    assert from_dict(Parent, {"marker": 1}) == parent
+
+
+def test_flatten_default_with_partial_nested_input() -> None:
+    @serde(rename_all="camelcase")
+    class Leaf:
+        x_y: int = 0
+        z: int = 0
+
+    @serde
+    class Mid:
+        leaf: Optional[Leaf] = field(flatten=True, default=None)
+
+    @serde
+    class Top:
+        mid: Mid = field(flatten=True, default_factory=Mid)
+
+    assert from_dict(Top, {"xY": 3}) == Top(Mid(Leaf(3, 0)))
+    assert from_dict(Top, {}) == Top(Mid(None))
 
 
 def test_flatten_optional_with_default_and_missing_key() -> None:
@@ -814,6 +897,7 @@ def test_flatten_inner_rename_all(se: Any, de: Any) -> None:
     @serde(rename_all="pascalcase")
     class Aliased:
         v_u: int = field(alias=["vu"])  # type: ignore
+        skipped: int = field(skip=True, default=0)
 
     @serde(rename_all="camelcase", deny_unknown_fields=True)
     class Outer:
@@ -958,3 +1042,137 @@ def test_flatten_non_dataclass_generic_rejected() -> None:
         @serde
         class Bad(Generic[T]):
             x: NotDataclass[T] = field(flatten=True)
+
+
+@serde
+class FlatTupleInner:
+    p: int
+    q: Optional[int] = None
+
+
+@serde
+class FlatTupleOpt:
+    v: Optional[FlatTupleInner] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+@serde
+class FlatTupleFirstOpt:
+    c: Optional[int] = None
+    d: int = 0
+
+
+@serde
+class FlatTupleOptFirst:
+    v: Optional[FlatTupleFirstOpt] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+@serde
+class FlatTupleMid:
+    m: int
+    inner: Optional[FlatTupleInner] = field(default=None, flatten=True)
+
+
+@serde
+class FlatTupleOuter:
+    mid: FlatTupleMid = field(flatten=True)
+    tail: int = 9
+
+
+@serde
+class FlatTupleMulti:
+    a: Optional[FlatTupleInner] = field(default=None, flatten=True)
+    b: Optional[FlatTupleInner] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+@serde(transparent=True)
+class FlatTupleTransparent:
+    v: Optional[FlatTupleInner] = field(default=None, flatten=True)
+
+
+@serde
+class FlatTupleSkipInner:
+    a: int = field(default=1, skip=True)
+
+
+@serde
+class FlatTupleSkip:
+    v: FlatTupleSkipInner = field(flatten=True)
+    z: str = "z"
+
+
+@serde
+class FlatTupleOptSkip:
+    v: Optional[FlatTupleSkipInner] = field(default=None, flatten=True)
+    z: str = "z"
+
+
+T = TypeVar("T")
+
+
+@serde
+class FlatTupleGenericInner(Generic[T]):
+    p: T
+    q: int
+
+
+@serde
+class FlatTupleGeneric:
+    v: FlatTupleGenericInner[int] = field(flatten=True)
+    z: str = "z"
+
+
+@dataclass
+class FlatTuplePlainInner:
+    p: int
+    q: int
+
+
+@serde
+class FlatTuplePlain:
+    v: FlatTuplePlainInner = field(flatten=True)
+    z: str = "z"
+
+
+@serde
+class FlatTupleKwOnly:
+    v: FlatTupleInner = field(flatten=True, kw_only=True)
+    y: int = field(kw_only=True, default=5)
+    z: str = "z"
+
+
+@pytest.mark.parametrize(
+    "obj,expected",
+    [
+        (FlatTupleOpt(FlatTupleInner(2, 3), "a"), (2, 3, "a")),
+        (FlatTupleOpt(FlatTupleInner(2, None), "a"), (2, None, "a")),
+        (FlatTupleMulti(FlatTupleInner(1, 2), FlatTupleInner(3, 4), "z"), (1, 2, 3, 4, "z")),
+        (FlatTupleOuter(FlatTupleMid(1, FlatTupleInner(2, 3)), tail=1), (1, 2, 3, 1)),
+        (FlatTupleTransparent(FlatTupleInner(1, 2)), (1, 2)),
+        (FlatTupleSkip(FlatTupleSkipInner(), "a"), ((), "a")),
+        (FlatTupleOptSkip(FlatTupleSkipInner(), "a"), ((), "a")),
+        (FlatTupleGeneric(FlatTupleGenericInner[int](1, 2), "a"), (1, 2, "a")),
+        (FlatTuplePlain(FlatTuplePlainInner(1, 2), "a"), (1, 2, "a")),
+        (FlatTupleKwOnly("a", v=FlatTupleInner(1, 2), y=3), (1, 2, 3, "a")),
+    ],
+)
+def test_flatten_tuple_offsets_round_trip(obj: Any, expected: tuple[Any, ...]) -> None:
+    assert to_tuple(obj) == expected
+    assert from_tuple(type(obj), expected) == obj
+    assert from_msgpack(type(obj), to_msgpack(obj, named=False), named=False) == obj
+
+
+@pytest.mark.parametrize(
+    "tup,expected",
+    [
+        ((None, "a"), FlatTupleOpt(None, "a")),
+        ((None, "a"), FlatTupleOptFirst(None, "a")),
+        ((None, None, "a"), FlatTupleMulti(None, None, "a")),
+        ((None, "a"), FlatTupleOptSkip(None, "a")),
+        (None, FlatTupleTransparent(None)),
+    ],
+)
+def test_flatten_tuple_one_item_per_field(tup: Any, expected: Any) -> None:
+    assert from_tuple(type(expected), tup) == expected

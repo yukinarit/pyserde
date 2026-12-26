@@ -8,6 +8,7 @@ import enum
 import functools
 import logging
 import re
+import types
 import casefy
 from dataclasses import dataclass
 
@@ -203,7 +204,9 @@ class Cache:
         self.classes[cache_key] = wrapper
         return wrapper
 
-    def serialize_union(self, cls: type[Any], obj: Any) -> Any:
+    def serialize_union(
+        self, cls: type[Any], obj: Any, convert_sets: bool | None, skip_none: bool
+    ) -> Any:
         """
         Serialize the specified Union into dict or tuple.
         """
@@ -211,7 +214,7 @@ class Cache:
         wrapper = self._get_union_class(cls)
         scope: Scope = getattr(wrapper, SERDE_SCOPE)
         func_name = union_func_name(UNION_SE_PREFIX, list(type_args(union_cls)))
-        return scope.funcs[func_name](obj, False, False)
+        return scope.funcs[func_name](obj, False, convert_sets, skip_none)
 
     def deserialize_union(
         self,
@@ -292,6 +295,9 @@ class Scope:
     de_rename_all: str | None = None
     """ rename_all of deserialize, also used when the class is flattened into another class """
 
+    de_item_count: int = 1
+    """ Number of tuple items the generated from_iter function reads """
+
     se_plain: bool = False
     """ True when no class-level option of serialize changes the output of to_dict, so
     the output depends only on the fields (see serde.passthrough) """
@@ -316,7 +322,7 @@ class Scope:
             res.append(self._justify("Function references in scope"))
             res.append("--------------------------------------------------")
             for k, v in self.funcs.items():
-                res.append(f"{k}: {v}")
+                res.append(f"{k}: {self._describe(v)}")
             res.append("")
 
         if self.defaults:
@@ -324,7 +330,7 @@ class Scope:
             res.append(self._justify("Default values for the dataclass fields"))
             res.append("--------------------------------------------------")
             for k, v in self.defaults.items():
-                res.append(f"{k}: {v}")
+                res.append(f"{k}: {self._describe(v)}")
             res.append("")
 
         if self.union_se_args:
@@ -336,6 +342,18 @@ class Scope:
             res.append("")
 
         return "\n".join(res)
+
+    @staticmethod
+    def _describe(v: Any) -> str:
+        """
+        Describe a value without its memory address, so that the output is the same in
+        every run, e.g. `<function to_dict>` instead of `<function to_dict at 0x10...>`.
+        """
+        if isinstance(v, (types.FunctionType, types.BuiltinFunctionType, types.MethodType)):
+            return f"<function {v.__qualname__}>"
+        if isinstance(v, functools.partial):
+            return f"functools.partial({Scope._describe(v.func)}, ...)"
+        return re.sub(r" at 0x[0-9a-fA-F]+", "", repr(v))
 
     def _justify(self, s: str, length: int = 50) -> str:
         white_spaces = int((50 - len(s)) / 2)

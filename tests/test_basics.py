@@ -13,14 +13,16 @@ from typing import (
     Optional,
     TypeVar,
     Any,
+    Union,
 )
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from types import MappingProxyType
 
 import pytest
 
 import serde
 import serde.toml
+import serde.yaml
 
 from . import data
 from .common import (
@@ -28,6 +30,7 @@ from .common import (
     format_dict,
     format_json,
     format_msgpack,
+    format_pickle,
     format_toml,
     format_tuple,
     format_yaml,
@@ -270,6 +273,37 @@ def test_dict_with_numeric_keys(se: Any, de: Any, opt: Any) -> None:
         # the numeric key.
         p = Foo({1: "a", 2: "b"}, {1.5: "x", 2.0: "y"})
         assert p == de(Foo, se(p))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (dict[float, str], {1.5: "x", 2.0: "y"}),
+        (dict[str, dict[float, int]], {"a": {1.5: 1}}),
+        (list[dict[float, int]], [{1.5: 1}, {2.5: 2}]),
+        (Optional[dict[float, int]], {1.5: 1}),
+        (OrderedDict[float, int], OrderedDict({1.5: 1, 2.5: 2})),
+        (defaultdict[float, int], defaultdict(int, {1.5: 1})),
+        (Counter[float], Counter({1.5: 2})),
+    ],
+    ids=["dict", "nested", "list", "optional", "ordered_dict", "defaultdict", "counter"],
+)
+def test_top_level_dict_with_float_keys(se: Any, de: Any, typ: Any, value: Any) -> None:
+    # Msgpack and Toml can not represent non string keys.
+    if se not in (serde.msgpack.to_msgpack, serde.toml.to_toml):
+        # JSON stringifies the key 1.5 as "1.5". There is no dataclass field here, so
+        # the key is read by from_obj, which must not give the text to deserialize_numbers.
+        result = de(typ, se(value))
+        assert result == value
+        assert type(result) is type(value)
+
+
+def test_top_level_dict_with_a_key_that_is_not_a_float() -> None:
+    from serde.json import from_json
+
+    with pytest.raises(serde.SerdeError):
+        from_json(dict[float, int], '{"x":1}')
 
 
 def test_deserialize_enum_helper() -> None:
@@ -1074,6 +1108,38 @@ def test_inheritance(se: Any, de: Any) -> None:
     assert derived == de(Derived, se(derived))
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_plain_dataclass_subclass_of_serde_class(se: Any, de: Any) -> None:
+    from dataclasses import dataclass
+
+    @serde.serde
+    class Base:
+        a: int
+
+    @dataclass
+    class Derived(Base):
+        b: int = 2
+
+    @serde.serde
+    class Holder:
+        d: Derived
+        ds: list[Derived]
+        od: Derived | None = None
+
+    derived = Derived(1, 3)
+    assert serde.to_dict(derived) == {"a": 1, "b": 3}
+    assert derived == de(Derived, se(derived))
+    assert [derived] == serde.from_dict(list[Derived], serde.to_dict([derived]))
+
+    holder = Holder(derived, [derived], derived)
+    assert holder == de(Holder, se(holder))
+
+    # The base class still uses its own generated code.
+    base = Base(1)
+    assert serde.to_dict(base) == {"a": 1}
+    assert base == de(Base, se(base))
+
+
 @pytest.mark.parametrize("se,de", format_msgpack)
 def test_duplicate_decorators(se: Any, de: Any) -> None:
     from dataclasses import dataclass
@@ -1454,6 +1520,54 @@ def test_ordereddict_in_container() -> None:
     assert isinstance(ff.v, OrderedDict)
     assert list(ff.v) == [2, 1]
     assert isinstance(ff.w[0], OrderedDict)
+
+
+@pytest.mark.parametrize(
+    "se,de",
+    (format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle),
+)
+def test_ordereddict_top_level(se: Any, de: Any) -> None:
+    od = OrderedDict([("z", 1), ("a", 2), ("m", 3)])
+    restored = de(OrderedDict[str, int], se(od))
+    assert isinstance(restored, OrderedDict)
+    assert dict(restored) == dict(od)
+    if se is not serde.yaml.to_yaml:
+        # to_yaml sorts the keys (a known limit, see #843), so only the other formats
+        # keep the order.
+        assert list(restored) == ["z", "a", "m"]
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_ordereddict_in_union(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        v: Union[OrderedDict[str, int], int]
+
+    f = Foo(OrderedDict([("z", 1), ("a", 2)]))
+    ff = de(Foo, se(f))
+    assert isinstance(ff.v, OrderedDict)
+    assert dict(ff.v) == {"z": 1, "a": 2}
+    if se is not serde.yaml.to_yaml:
+        # to_yaml sorts the keys (a known limit, see #843).
+        assert list(ff.v) == ["z", "a"]
+
+    f = Foo(3)
+    assert de(Foo, se(f)) == f
+
+    assert isinstance(serde.from_dict(Foo, {"v": {"z": 1}}).v, OrderedDict)
+    assert serde.from_dict(Foo, {"v": 3}) == Foo(3)
+
+
+def test_ordereddict_wrong_value_type() -> None:
+    @serde.serde
+    class Foo:
+        v: OrderedDict[str, int]
+
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(Foo, {"v": {"z": "x"}})
+
+    with pytest.raises(serde.SerdeError):
+        serde.json.from_json(Foo, '{"v":{"z":"x"}}')
 
 
 def test_class_var() -> None:
@@ -1870,3 +1984,66 @@ def test_to_dict_literal_and_field_paths() -> None:
         "rest": None,
     }
     assert serde.to_dict(Box[Inner](Inner(1, None)), skip_none=True) == {"value": {"innerValue": 1}}
+
+
+def test_toml_and_yaml_native_datetime() -> None:
+    # TOML and YAML parse unquoted dates and times into datetime objects.
+    @serde.serde
+    class Event:
+        day: datetime.date
+        at: datetime.datetime
+        time: datetime.time
+        until: Optional[datetime.date] = None
+        days: list[datetime.date] = serde.field(default_factory=list)
+
+    expected = Event(
+        datetime.date(2024, 1, 2),
+        datetime.datetime(2024, 1, 2, 3, 4, 5),
+        datetime.time(3, 4, 5),
+        datetime.date(2024, 1, 3),
+        [datetime.date(2024, 1, 4)],
+    )
+    toml = """
+day = 2024-01-02
+at = 2024-01-02T03:04:05
+time = 03:04:05
+until = 2024-01-03
+days = [2024-01-04]
+"""
+    assert serde.toml.from_toml(Event, toml) == expected
+
+    yaml = """
+day: 2024-01-02
+at: 2024-01-02 03:04:05
+time: "03:04:05"
+until: 2024-01-03
+days: [2024-01-04]
+"""
+    assert serde.yaml.from_yaml(Event, yaml) == expected
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+def test_set_in_class_in_generic_field(se: Any, de: Any) -> None:
+    # The type of `v` is not known when the code is generated, so its value is serialized
+    # by to_obj. It has to convert sets to lists like the rest of the object.
+    V = TypeVar("V")
+
+    @serde.serde
+    class Foo:
+        s: set[int]
+        o: Optional[int] = None
+
+    @serde.serde
+    class Box(Generic[V]):
+        v: V
+
+    @serde.serde
+    class AnyBox:
+        v: Any
+
+    s = se(Box[Foo](Foo({1, 2}, 3)))
+    assert de(Box[Foo], s) == Box(Foo({1, 2}, 3))
+    v = de(AnyBox, se(AnyBox(Foo({1}, 3)), convert_sets=True)).v
+    assert isinstance(v["s"], (list, tuple))  # from_msgpack returns tuples
+    assert list(v["s"]) == [1]
+    assert serde.to_dict(AnyBox(Foo({1}, 3)), convert_sets=False) == {"v": {"s": {1}, "o": 3}}

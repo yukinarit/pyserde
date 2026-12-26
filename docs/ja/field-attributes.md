@@ -223,6 +223,8 @@ class Foo:
 上記の例では、`Bar` の `c` および `d` フィールドが `Foo` で定義されているかのようにデシリアライズされます。
 `Foo` をJSON形式にシリアライズすると `{"a":10,"b":"foo","c":100.0,"d":true}` を取得します。
 
+フラット化されたフィールドには、そのフィールドを定義したクラスの `rename_all` 設定が適用されます。
+
 完全な例については、[examples/flatten.py](https://github.com/yukinarit/pyserde/blob/main/examples/flatten.py)を参照してください。
 
 ### dictで追加フィールドをキャプチャ

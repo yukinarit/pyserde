@@ -471,6 +471,11 @@ def is_dataclass_without_de(cls: type[Any]) -> bool:
     scope: Scope | None = getattr(cls, SERDE_SCOPE)
     if not scope:
         return True
+    # A plain dataclass that subclasses a pyserde class inherits the parent's scope.
+    # The parent's generated code doesn't know the subclass fields, so the subclass
+    # needs its own code.
+    if scope.cls is not (cls if isinstance(cls, type) else type(cls)):
+        return True
     return FROM_DICT not in scope.funcs
 
 
@@ -594,6 +599,19 @@ def _deserialize_optional(
 _UNHANDLED = object()
 
 
+def _key_func(key_type: Any, thisfunc: Callable[[Any, Any], Any]) -> Callable[[Any], Any]:
+    """
+    The function that deserializes a key of a dict.
+
+    JSON and YAML write the key `1.5` as "1.5", so a float key is built from its
+    text with the type, like the generated code does. `thisfunc` would give the
+    text to `deserialize_numbers`, which only accepts numbers.
+    """
+    if isinstance(key_type, type) and issubclass(key_type, float):
+        return key_type
+    return functools.partial(thisfunc, key_type)
+
+
 def _from_obj_collection(
     c: Any,
     o: Any,
@@ -616,7 +634,8 @@ def _from_obj_collection(
     if is_counter(c):
         if is_bare_counter(c):
             return collections.Counter(o)
-        return collections.Counter({thisfunc(type_args(c)[0], k): v for k, v in o.items()})
+        key = _key_func(type_args(c)[0], thisfunc)
+        return collections.Counter({key(k): v for k, v in o.items()})
     if is_tuple(c):
         if is_bare_tuple(c) or is_variable_tuple(c):
             return tuple(e for e in o)
@@ -624,9 +643,10 @@ def _from_obj_collection(
     if is_dict(c):
         if is_bare_dict(c):
             return o
+        key = _key_func(type_args(c)[0], thisfunc)
         if is_ordered_dict(c):
             return collections.OrderedDict(
-                (thisfunc(type_args(c)[0], k), thisfunc(type_args(c)[1], v)) for k, v in o.items()
+                (key(k), thisfunc(type_args(c)[1], v)) for k, v in o.items()
             )
         if is_default_dict(c):
             f = DeField(c, "")
@@ -634,9 +654,9 @@ def _from_obj_collection(
             origin = get_origin(v.type)
             return collections.defaultdict(
                 origin if origin else v.type,
-                {thisfunc(type_args(c)[0], k): thisfunc(type_args(c)[1], v) for k, v in o.items()},
+                {key(k): thisfunc(type_args(c)[1], v) for k, v in o.items()},
             )
-        return {thisfunc(type_args(c)[0], k): thisfunc(type_args(c)[1], v) for k, v in o.items()}
+        return {key(k): thisfunc(type_args(c)[1], v) for k, v in o.items()}
     return _UNHANDLED
 
 
@@ -1096,6 +1116,8 @@ class Renderer:
     """ Disable type coercing in codegen """
     class_deserializer: ClassDeserializer | None = None
     class_name: str | None = None
+    item_count: int = 1
+    """ Number of tuple items the rendered field reads, set by `dataclass` for a flattened one """
 
     def render(self, arg: DeField[Any]) -> str:
         """
@@ -1167,9 +1189,10 @@ class Renderer:
         elif is_str_serializable(arg.type):
             res = f"({self.c_tor_with_check(arg)}) if reuse_instances else {self.c_tor(arg)}"
         elif is_datetime(arg.type):
+            # TOML and YAML parsers already return datetime objects, also with
+            # reuse_instances=False.
             from_iso = f"{typename(arg.type)}.fromisoformat({arg.data})"
-            res = f"({arg.data} if isinstance({arg.data}, {typename(arg.type)}) else {from_iso}) \
-                    if reuse_instances else {from_iso}"
+            res = f"({arg.data} if isinstance({arg.data}, {typename(arg.type)}) else {from_iso})"
         elif is_none(arg.type):
             res = "None"
         elif is_any(arg.type) or is_ellipsis(arg.type):
@@ -1202,9 +1225,9 @@ class Renderer:
             and not custom_deserializer_available
         ):
             # Rerender the code for default deserializer.
-            default = Renderer(
-                self.func, self.cls, None, suppress_coerce=self.suppress_coerce
-            ).render(arg)
+            renderer = Renderer(self.func, self.cls, None, suppress_coerce=self.suppress_coerce)
+            default = renderer.render(arg)
+            self.item_count = renderer.item_count
             return self.custom_class_deserializer(arg, default)
         else:
             return res
@@ -1240,6 +1263,7 @@ class Renderer:
             assert arg.datavar
             if arg.iterbased:
                 var = f"{arg.datavar}[{arg.index}:]"
+                self.item_count = getattr(arg.type, SERDE_SCOPE).de_item_count
             else:
                 var = arg.datavar
 
@@ -1270,15 +1294,8 @@ class Renderer:
             # (e.g. Optional[int]) must not turn the whole dataclass into None.
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
-            case = getattr(inner_cls, SERDE_SCOPE).de_rename_all
-            checks = []
-            for subarg in defields(inner_cls):
-                # The key of a field is its renamed name, and it may have aliases.
-                keys = ",".join(f'"{s}"' for s in [subarg.conv_name(case), *subarg.alias])
-                checks.append(
-                    f"_get_by_aliases({arg.datavar}, [{keys}], raise_error=False) is not None"
-                )
-            exists = " or ".join(checks)
+            checks = _flattened_checks(inner_cls, arg.datavar, non_null=True)
+            exists = " or ".join(checks) or "False"
         else:
             name = arg.conv_name()
             if arg.alias:
@@ -1521,8 +1538,8 @@ class Renderer:
         Renders supplying default value during deserialization.
         """
 
-        def get_aliased_fields(arg: Field[Any], case: str | None = None) -> Iterator[str]:
-            return (f'"{s}"' for s in [arg.conv_name(case), *arg.alias])
+        def get_aliased_fields(arg: Field[Any]) -> Iterator[str]:
+            return (f'"{s}"' for s in [arg.conv_name(), *arg.alias])
 
         if arg.flatten:
             # When a field has the `flatten` attribute, iterate over its dataclass fields.
@@ -1531,14 +1548,11 @@ class Renderer:
             inner = arg[0] if is_opt(arg.type) else arg
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
-            case = getattr(inner_cls, SERDE_SCOPE).de_rename_all
-            flattened = []
-            for subarg in defields(inner_cls):
-                aliases = get_aliased_fields(subarg, case)
-                flattened.append(f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])")
+            checks = _flattened_checks(inner_cls, arg.datavar, non_null=False)
             # The default is used only if no key of an optional flattened dataclass is there:
             # a missing key of the others is then reported or filled in by the dataclass.
-            exists = (" or " if is_opt(arg.type) else " and ").join(flattened)
+            joiner = " or " if is_opt(arg.type) else " and "
+            exists = joiner.join(checks) or "False"
         else:
             if arg.alias:
                 aliases = get_aliased_fields(arg)
@@ -1576,9 +1590,25 @@ def renderable(f: DeField[Any]) -> bool:
     return f.init and not (f.skip or f.skip_deserializing)
 
 
+def keyword_only_params(cls: type[Any]) -> set[str]:
+    """Names of the keyword-only parameters of `__init__`."""
+    code = getattr(inspect.unwrap(cls.__init__), "__code__", None)
+    if code is None:
+        return set()
+    return set(code.co_varnames[code.co_argcount :][: code.co_kwonlyargcount])
+
+
 jinja2_env = jinja2.Environment(
     loader=jinja2.DictLoader(
         {
+            "init_args": """
+      {% for f in fields if not f.kw_only %}
+      __{{f.name}},
+      {% endfor %}
+      {% for f in fields if f.kw_only %}
+      {{f.name}}=__{{f.name}},
+      {% endfor %}
+""",
             "iter": """
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
              variable_type_args=None, reuse_instances=None, deserialize_numbers=None):
@@ -1588,7 +1618,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% for f in fields %}
-  __{{f.name}} = {{rvalue(arg(f,loop.index-1))}}
+  __{{f.name}} = {{rvalues[loop.index0]}}
   {% endfor %}
 
   try:
@@ -1614,9 +1644,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
       return obj
   {% endif %}
     return cls(
-      {% for f in fields %}
-      __{{f.name}},
-      {% endfor %}
+      {% include "init_args" %}
     )
   except BeartypeCallHintParamViolation as e:
     raise SerdeError(e)
@@ -1631,8 +1659,8 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
 
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
-  fake_data = (data,)
-  __{{field.name}} = {{rvalue(field)}}
+  fake_data = {{fake_data}}
+  __{{field.name}} = {{rvalue}}
 
   try:
     return cls(
@@ -1659,7 +1687,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     )
 
   {% if deny_unknown_fields and not has_flatten_dict %}
-  known_fields = {{ known_fields }}
+  known_fields = {{ known_fields | set_literal }}
   unknown_fields = set((data or {}).keys()) - known_fields
   if unknown_fields:
     raise SerdeError(f'unknown fields: {unknown_fields}, expected one of {known_fields}')
@@ -1668,7 +1696,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% if has_flatten_dict %}
-  __flatten_known_fields = {{ known_fields }}
+  __flatten_known_fields = {{ known_fields | set_literal }}
   __flatten_extra = {k: v for k, v in (data or {}).items() if k not in __flatten_known_fields}
   {% endif %}
 
@@ -1680,8 +1708,8 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% if child_scope %}
   __{{f.name}}_flatten_data = _project_flattened_data(
     data,
-    {{ child_scope.de_known_fields }},
-    {{ known_fields }},
+    {{ child_scope.de_known_fields | set_literal }},
+    {{ known_fields | set_literal }},
     {{ child_scope.de_has_flatten_dict }},
     {{ has_flatten_dict }},
   )
@@ -1714,24 +1742,12 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     ):
       obj = object.__new__(cls)
       serde_raw_init(obj,
-      {% for f in fields %}
-      {%- if f.kw_only %}
-      {{f.name}}=__{{f.name}},
-      {% else %}
-      __{{f.name}},
-      {% endif -%}
-      {% endfor %}
+      {% include "init_args" %}
       )
       return obj
   {% endif %}
     return cls(
-    {% for f in fields %}
-    {% if f.kw_only %}
-    {{f.name}}=__{{f.name}},
-    {% else %}
-    __{{f.name}},
-    {% endif %}
-    {% endfor %}
+      {% include "init_args" %}
     )
   except BeartypeCallHintParamViolation as e:
     raise SerdeError(e)
@@ -1805,15 +1821,17 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     {% if is_plain_class(t) -%}
     ensure(isinstance(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
     {% else -%}
-    ensure(is_bearable(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    ensure(is_bearable(res, {{typename(t)}}),
+           {{repr("object is not of type '" + typename(t) + "'")}})
     {% endif -%}
     return res
   except Exception as e:
-    errors.append(f" Failed to deserialize into {{typename(t)}}: {e}")
+    errors.append({{repr(" Failed to deserialize into " + typename(t) + ": ")}} + str(e))
   {% endif -%}
   {% endfor %}
   raise SerdeError("Can not deserialize " + repr(data) + " of type " + \
-          typename(type(data)) + " into {{union_name}}.\\nReasons:\\n" + "\\n".join(errors))
+          typename(type(data)) + {{repr(" into " + union_name)}} +
+          ".\\nReasons:\\n" + "\\n".join(errors))
 """,
             "literal": """
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
@@ -1821,11 +1839,24 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
              deserialize_numbers=None):
   if data in ({%- for v in literal_args -%}{{repr(v)}},{%- endfor -%}):
     return data
-  raise SerdeError("Can not deserialize " + repr(data) + " as {{literal_name}}.")
+  raise SerdeError("Can not deserialize " + repr(data) + {{repr(" as " + literal_name + ".")}})
   """,
         }
     )
 )
+
+
+def set_literal(s: set[str]) -> str:
+    """
+    Render a set of strings as a Python literal, sorted so that the generated code is the
+    same in every run (the order of a set of str depends on the hash seed).
+    """
+    if not s:
+        return "set()"
+    return "{" + ", ".join(repr(v) for v in sorted(s)) + "}"
+
+
+jinja2_env.filters["set_literal"] = set_literal
 
 
 def render_from_iter(
@@ -1844,27 +1875,56 @@ def render_from_iter(
         class_name=typename(cls),
     )
     serde_scope = getattr(cls, SERDE_SCOPE)
-    fields = list(filter(renderable, defields(cls)))
+    all_fields = defields(cls)
+    fields = list(filter(renderable, all_fields))
     if serde_scope.transparent:
         field = dataclasses.replace(fields[0], alias=[], rename=None, case=None)
         field.iterbased = True
         field.index = 0
         field.data = "fake_data"
+        rvalue = renderer.render(field)
+        serde_scope.de_item_count = renderer.item_count
+        fake_data = "(data,)"
+        if renderer.item_count > 1:
+            # A flattened dataclass with several items is written as a tuple already.
+            fake_data = "data if isinstance(data, (list, tuple)) else (data,)"
         res = jinja2_env.get_template("transparent_iter").render(
             func=FROM_ITER,
             serde_scope=serde_scope,
+            fake_data=fake_data,
             field=field,
             cls_type_vars=get_type_var_names(cls),
-            rvalue=renderer.render,
+            rvalue=rvalue,
         )
     else:
+        kw_params = keyword_only_params(cls)
+        if any(f.init and not renderable(f) and f.name not in kw_params for f in all_fields):
+            # A skipped positional field shifts the arguments after it. Keep them all positional.
+            kw_params = set()
+        for f in fields:
+            f.kw_only = f.name in kw_params
+        # Read each field at its offset. A tuple that is too short for that has one item per
+        # field, e.g. (None, "a") with a single None for a flattened dataclass.
+        reads = []
+        offset = 0
+        for i, f in enumerate(fields):
+            renderer.item_count = 1
+            short = full = renderer.render(to_iter_arg(f, i))
+            if offset != i:
+                full = renderer.render(to_iter_arg(f, offset))
+            reads.append((short, full))
+            offset += renderer.item_count
+        # A class without a field to read still takes the item that to_tuple writes.
+        serde_scope.de_item_count = offset or 1
         res = jinja2_env.get_template("iter").render(
             func=FROM_ITER,
             serde_scope=serde_scope,
             fields=fields,
             cls_type_vars=get_type_var_names(cls),
-            rvalue=renderer.render,
-            arg=to_iter_arg,
+            rvalues=[
+                full if full == short else f"({full}) if len(data) >= {offset} else ({short})"
+                for short, full in reads
+            ],
             init_check=init_check and not any(f.kw_only for f in fields),
         )
 
@@ -1895,6 +1955,38 @@ def _collect_flattened_dataclass_child_scopes(fields: list[DeField[Any]]) -> dic
         if child_cls is not None:
             flattened_children[f.name] = cast(Scope, getattr(child_cls, SERDE_SCOPE))
     return flattened_children
+
+
+def _flattened_checks(
+    cls: type[Any],
+    datavar: str | None,
+    *,
+    non_null: bool,
+    parents: tuple[type[Any], ...] = (),
+) -> Iterator[str]:
+    """Render one presence check per field, using the keys of the class that defines it."""
+    case = getattr(cls, SERDE_SCOPE).de_rename_all
+    for f in defields(cls):
+        # A skipped key can belong to the parent. A field skipped only on input is still written.
+        if f.skip:
+            continue
+        if f.flatten:
+            if is_flatten_dict(f.type):
+                continue
+            child = get_dataclass_type(f[0].type if is_opt(f.type) else f.type)
+            assert child is not None
+            if child in parents or child is cls:
+                continue
+            # Any key makes this child present. The child handles its own defaults.
+            checks = _flattened_checks(child, datavar, non_null=non_null, parents=(*parents, cls))
+            if nested := " or ".join(checks):
+                yield f"({nested})"
+        else:
+            keys = get_known_fields(f, case)
+            if non_null:
+                yield f"_get_by_aliases({datavar}, {keys!r}, raise_error=False) is not None"
+            else:
+                yield f"_exists_by_aliases({datavar}, {keys!r})"
 
 
 def _collect_known_fields(
@@ -1939,11 +2031,12 @@ def render_from_dict(
     )
     serde_scope = getattr(cls, SERDE_SCOPE)
     all_fields = defields(cls)
+    kw_params = keyword_only_params(cls)
     force_kw = False
     for field in all_fields:
         if not renderable(field):
             force_kw = True
-        if force_kw:
+        if force_kw or field.name in kw_params:
             field.kw_only = True
     fields = list(filter(renderable, all_fields))
     if serde_scope.transparent:
@@ -2058,6 +2151,7 @@ def render_union_func(
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
+        repr=repr,
     )
 
 
