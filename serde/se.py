@@ -699,7 +699,10 @@ def sefields(cls: type[Any], serialize_class_var: bool = False) -> Iterator[SeFi
 
 
 def add_field_serializers_to_scope(
-    sfields: Iterator[SeField[Any]], g: dict[str, Any], serialize_class_var: bool = False
+    sfields: Iterator[SeField[Any]],
+    g: dict[str, Any],
+    serialize_class_var: bool = False,
+    path: str = "",
 ) -> None:
     """
     Register custom field serializers and skip_if predicates in the generated globals.
@@ -707,10 +710,12 @@ def add_field_serializers_to_scope(
     A flattened dataclass field is rendered inline in the enclosing class's serialize
     function, so the custom serializers and skip_if predicates of its inner fields must
     be available in this scope too, not only those of the top-level fields (#453).
+
+    * `path`: The path of the flattened field that has `sfields`, e.g. "obj.a"
     """
     for f in sfields:
         if f.skip_if:
-            g[f.skip_if.name] = f.skip_if
+            g[_flattened_skip_if_name(path, f) if path else f.skip_if.name] = f.skip_if
         if f.serializer:
             g[f.serializer.name] = f.serializer
         if f.flatten:
@@ -718,8 +723,20 @@ def add_field_serializers_to_scope(
             inner_cls = get_dataclass_type(inner.type)
             if inner_cls is not None:
                 add_field_serializers_to_scope(
-                    sefields(inner_cls, serialize_class_var), g, serialize_class_var
+                    sefields(inner_cls, serialize_class_var),
+                    g,
+                    serialize_class_var,
+                    f"{path or 'obj'}.{f.name}",
                 )
+
+
+def _flattened_skip_if_name(path: str, f: SeField[Any]) -> str:
+    """
+    Name of the skip_if predicate of a field in a flattened dataclass. It has the path,
+    because the enclosing class can have a field with the same name.
+    """
+    assert f.skip_if
+    return f"{path.replace('.', '__')}__{f.skip_if.name}"
 
 
 jinja2_env = jinja2.Environment(
@@ -756,6 +773,9 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% elif f.skip_if -%}
   if not {{f.skip_if.name}}(subres):
     {{lvalue(f)}} = subres
+    {% for line in flattened_skip_if(f) -%}
+    {{line}}
+    {% endfor %}
   {% elif is_flatten_opt(f) -%}
   # A flattened field that is None adds no keys, and missing keys deserialize to None
   if {{f.varname}} is not None:
@@ -767,6 +787,11 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   else:
     {{lvalue(f)}} = subres
   {% endif -%}
+  {% endif %}
+  {% if not (f.skip or f.skip_serializing) and not (f.skip_if and lvalue(f)) -%}
+  {% for line in flattened_skip_if(f) -%}
+  {{line}}
+  {% endfor -%}
   {% endif %}
 
   {% endfor -%}
@@ -932,6 +957,9 @@ def render_to_dict(
             lvalue=lrenderer.render,
             rvalue=renderer.render,
             is_flatten_opt=_is_flatten_opt,
+            flattened_skip_if=functools.partial(
+                _render_flattened_skip_if, lrenderer=lrenderer, renderer=renderer
+            ),
         )
 
 
@@ -947,10 +975,47 @@ def _literal_fields(
         if f.skip or f.skip_serializing:
             continue
         key = f.conv_name(case)
-        if f.skip_if or _is_flatten_opt(f) or lrenderer.render(f) != f'res["{key}"]':
+        if f.skip_if or f.flatten or lrenderer.render(f) != f'res["{key}"]':
             return None
         pairs.append((key, f))
     return pairs
+
+
+def _render_flattened_skip_if(
+    arg: SeField[Any], lrenderer: LRenderer, renderer: Renderer
+) -> list[str]:
+    """
+    Render the lines that write the fields with `skip_if` of a flattened dataclass.
+
+    The other fields are written with one assignment, see `LRenderer.flatten` and
+    `Renderer.dataclass`. A field with `skip_if` needs its own check.
+    """
+    if not arg.flatten or arg.serializer:
+        return []
+    inner = arg
+    if is_opt(arg.type):
+        inner = arg[0]
+        inner.name = arg.varname
+    cls = get_dataclass_type(inner.type)
+    if cls is None:
+        return []
+
+    lines: list[str] = []
+    for f in sefields(cls, lrenderer.serialize_class_var):
+        f.parent = inner
+        if f.skip or f.skip_serializing:
+            continue
+        lvalue = lrenderer.render(f)
+        nested = _render_flattened_skip_if(f, lrenderer, renderer)
+        if f.skip_if and lvalue and lvalue != "__FLATTEN_DICT__":
+            lines.append(f"subres = {renderer.render(f)}")
+            lines.append(f"if not {_flattened_skip_if_name(inner.varname, f)}(subres):")
+            lines.extend(f"  {line}" for line in [f"{lvalue} = subres", *nested])
+        else:
+            lines.extend(nested)
+    if lines and inner is not arg:
+        return [f"if {arg.varname} is not None:", *(f"  {line}" for line in lines)]
+    return lines
 
 
 def _is_flatten_opt(arg: SeField[Any]) -> bool:
@@ -1025,8 +1090,9 @@ class LRenderer:
         assert cls is not None
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            # `Renderer.dataclass` leaves out the value of a skipped field too.
-            if not f.skip:
+            # `Renderer.dataclass` leaves out the values of these fields too. A field with
+            # `skip_if` is written by `_render_flattened_skip_if`.
+            if not (f.skip or f.skip_serializing or f.skip_if):
                 flattened.append(self.render(f))
         return ", ".join(filter(None, flattened))
 
@@ -1156,7 +1222,9 @@ class Renderer:
             flattened = []
             for f in sefields(arg.type, self.serialize_class_var):
                 f.parent = arg
-                if not f.skip:
+                # `skip_if` has no effect in to_tuple.
+                skip_if = f.skip_if and self.func == TO_DICT
+                if not (f.skip or f.skip_serializing or skip_if):
                     flattened.append(self.render(f))
             # from_iter reads one item for a dataclass that has no fields left.
             empty = "()" if self.func == TO_ITER else ""
