@@ -395,6 +395,11 @@ def is_dataclass_without_se(cls: type[Any]) -> bool:
     scope: Scope | None = getattr(cls, SERDE_SCOPE)
     if not scope:
         return True
+    # A plain dataclass that subclasses a pyserde class inherits the parent's scope.
+    # The parent's generated code doesn't know the subclass fields, so the subclass
+    # needs its own code.
+    if scope.cls is not (cls if isinstance(cls, type) else type(cls)):
+        return True
     return TO_DICT not in scope.funcs
 
 
@@ -739,7 +744,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% endif -%}
   res = {}
   {% for f in fields -%}
-  {% if not (f.skip or f.skip_serializing) -%}
+  {% if lvalue(f) and not (f.skip or f.skip_serializing) -%}
   subres = {{rvalue(f)}}
   {% if lvalue(f) == '__FLATTEN_DICT__' -%}
   # Merge flattened dict into result (declared fields take precedence)
@@ -1018,8 +1023,10 @@ class LRenderer:
         assert cls is not None
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            flattened.append(self.render(f))
-        return ", ".join(flattened)
+            # `Renderer.dataclass` leaves out the value of a skipped field too.
+            if not f.skip:
+                flattened.append(self.render(f))
+        return ", ".join(filter(None, flattened))
 
 
 @dataclass
@@ -1147,8 +1154,11 @@ class Renderer:
             flattened = []
             for f in sefields(arg.type, self.serialize_class_var):
                 f.parent = arg
-                flattened.append(self.render(f))
-            return ", ".join(flattened)
+                if not f.skip:
+                    flattened.append(self.render(f))
+            # from_iter reads one item for a dataclass that has no fields left.
+            empty = "()" if self.func == TO_ITER else ""
+            return ", ".join(filter(None, flattened)) or empty
         else:
             return (
                 f"{arg.varname}.{SERDE_SCOPE}.funcs['{self.func}']({arg.varname}, "

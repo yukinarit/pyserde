@@ -1,3 +1,5 @@
+import datetime
+
 import pytest
 from collections.abc import Sequence, MutableSequence
 from decimal import Decimal
@@ -494,3 +496,18 @@ def test_container_of_comprehensions() -> None:
         a: list[dict[str, int]]
 
     assert from_dict(Coerced, {"a": [{"x": "1"}]}) == Coerced([{"x": 1}])
+
+
+def test_from_dict_native_datetime() -> None:
+    @serde
+    class Foo:
+        d: datetime.date
+        dt: datetime.datetime
+        t: datetime.time
+
+    foo = Foo(
+        datetime.date(2024, 1, 2), datetime.datetime(2024, 1, 2, 3, 4, 5), datetime.time(3, 4, 5)
+    )
+    data = {"d": foo.d, "dt": foo.dt, "t": foo.t}
+    assert from_dict(Foo, data, reuse_instances=False) == foo
+    assert from_dict(Foo, data, reuse_instances=True) == foo
