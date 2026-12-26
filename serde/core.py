@@ -289,6 +289,12 @@ class Scope:
     transparent: bool = False
     """If True, serialize/deserialize as the single inner field (serde-rs `transparent`)."""
 
+    se_rename_all: str | None = None
+    """ rename_all of serialize, also used when the class is flattened into another class """
+
+    de_rename_all: str | None = None
+    """ rename_all of deserialize, also used when the class is flattened into another class """
+
     de_item_count: int = 1
     """ Number of tuple items the generated from_iter function reads """
 

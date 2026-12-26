@@ -312,6 +312,7 @@ def deserialize(
             )
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
+        scope.de_rename_all = rename_all
 
         class_deserializers: list[ClassDeserializer] = list(
             itertools.chain(
@@ -1293,14 +1294,8 @@ class Renderer:
             # (e.g. Optional[int]) must not turn the whole dataclass into None.
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
-            checks = []
-            for subarg in defields(inner_cls):
-                # The key of a field is its renamed name, and it may have aliases.
-                keys = ",".join(f'"{s}"' for s in [subarg.conv_name(), *subarg.alias])
-                checks.append(
-                    f"_get_by_aliases({arg.datavar}, [{keys}], raise_error=False) is not None"
-                )
-            exists = " or ".join(checks)
+            checks = _flattened_checks(inner_cls, arg.datavar, non_null=True)
+            exists = " or ".join(checks) or "False"
         else:
             name = arg.conv_name()
             if arg.alias:
@@ -1553,21 +1548,11 @@ class Renderer:
             inner = arg[0] if is_opt(arg.type) else arg
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
-            flattened = []
-            required = []
-            for subarg in defields(inner_cls):
-                aliases = get_aliased_fields(subarg)
-                check = f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])"
-                flattened.append(check)
-                # to_dict does not write a skipped field, and its default fills it in.
-                if not (subarg.skip and subarg.supports_default()):
-                    required.append(check)
+            checks = _flattened_checks(inner_cls, arg.datavar, non_null=False)
             # The default is used only if no key of an optional flattened dataclass is there:
             # a missing key of the others is then reported or filled in by the dataclass.
-            if is_opt(arg.type):
-                exists = " or ".join(flattened)
-            else:
-                exists = " and ".join(required or flattened)
+            joiner = " or " if is_opt(arg.type) else " and "
+            exists = joiner.join(checks) or "False"
         else:
             if arg.alias:
                 aliases = get_aliased_fields(arg)
@@ -1970,6 +1955,38 @@ def _collect_flattened_dataclass_child_scopes(fields: list[DeField[Any]]) -> dic
         if child_cls is not None:
             flattened_children[f.name] = cast(Scope, getattr(child_cls, SERDE_SCOPE))
     return flattened_children
+
+
+def _flattened_checks(
+    cls: type[Any],
+    datavar: str | None,
+    *,
+    non_null: bool,
+    parents: tuple[type[Any], ...] = (),
+) -> Iterator[str]:
+    """Render one presence check per field, using the keys of the class that defines it."""
+    case = getattr(cls, SERDE_SCOPE).de_rename_all
+    for f in defields(cls):
+        # A skipped key can belong to the parent. A field skipped only on input is still written.
+        if f.skip:
+            continue
+        if f.flatten:
+            if is_flatten_dict(f.type):
+                continue
+            child = get_dataclass_type(f[0].type if is_opt(f.type) else f.type)
+            assert child is not None
+            if child in parents or child is cls:
+                continue
+            # Any key makes this child present. The child handles its own defaults.
+            checks = _flattened_checks(child, datavar, non_null=non_null, parents=(*parents, cls))
+            if nested := " or ".join(checks):
+                yield f"({nested})"
+        else:
+            keys = get_known_fields(f, case)
+            if non_null:
+                yield f"_get_by_aliases({datavar}, {keys!r}, raise_error=False) is not None"
+            else:
+                yield f"_exists_by_aliases({datavar}, {keys!r})"
 
 
 def _collect_known_fields(

@@ -168,6 +168,22 @@ def test_flatten_optional_with_none_field(se: Any, de: Any) -> None:
 
 
 @pytest.mark.parametrize("se,de", flatten_none_formats)
+def test_flatten_optional_with_rename_all_and_none_field(se: Any, de: Any) -> None:
+    @serde(rename_all="pascalcase")
+    class Inner:
+        x_y: Optional[int]
+        p_q: int
+
+    @serde(rename_all="camelcase")
+    class Outer:
+        inner: Optional[Inner] = field(flatten=True, default=None)
+
+    outer = Outer(Inner(None, 2))
+    assert to_dict(outer) == {"XY": None, "PQ": 2}
+    assert de(Outer, se(outer)) == outer
+
+
+@pytest.mark.parametrize("se,de", flatten_none_formats)
 def test_flatten_optional_with_renamed_field(se: Any, de: Any) -> None:
     @serde
     class Bar:
@@ -182,6 +198,73 @@ def test_flatten_optional_with_renamed_field(se: Any, de: Any) -> None:
     # The keys are the renamed ones, so a None field must not hide the dataclass
     f = Foo(a=1, bar=Bar(c=None, d=2))
     assert de(Foo, se(f)) == f
+
+
+def test_flatten_optional_nested_rename_all() -> None:
+    @serde
+    class Leaf:
+        value: int = field(alias=["v"])  # type: ignore
+
+    @serde(rename_all="pascalcase")
+    class Mid:
+        value: Leaf = field(flatten=True)
+
+    @serde
+    class Top:
+        mid: Optional[Mid] = field(flatten=True, default=None)
+
+    top = Top(Mid(Leaf(2)))
+    assert to_dict(top) == {"value": 2}
+    assert from_dict(Top, {"value": 2}) == top
+    assert from_dict(Top, {"v": 2}) == top
+
+
+def test_flatten_optional_rename_all_skipped_key() -> None:
+    @serde(rename_all="pascalcase")
+    class Child:
+        x: int
+        hidden: int = field(skip=True, default=0)
+
+    @serde(rename_all="pascalcase")
+    class Parent:
+        hidden: int
+        child: Optional[Child] = field(flatten=True, default=None)
+
+    # The parent's key alone must not cause a child to be constructed.
+    assert from_dict(Parent, {"Hidden": 1}) == Parent(1)
+    assert from_dict(Parent, {"Hidden": 1, "X": 2}) == Parent(1, Child(2))
+
+
+def test_flatten_optional_key_skipped_only_on_input() -> None:
+    @serde
+    class Child:
+        marker: int = field(default=1, skip_deserializing=True)
+
+    @serde
+    class Parent:
+        child: Optional[Child] = field(flatten=True, default=None)
+
+    parent = Parent(Child())
+    assert to_dict(parent) == {"marker": 1}
+    assert from_dict(Parent, {"marker": 1}) == parent
+
+
+def test_flatten_default_with_partial_nested_input() -> None:
+    @serde(rename_all="camelcase")
+    class Leaf:
+        x_y: int = 0
+        z: int = 0
+
+    @serde
+    class Mid:
+        leaf: Optional[Leaf] = field(flatten=True, default=None)
+
+    @serde
+    class Top:
+        mid: Mid = field(flatten=True, default_factory=Mid)
+
+    assert from_dict(Top, {"xY": 3}) == Top(Mid(Leaf(3, 0)))
+    assert from_dict(Top, {}) == Top(Mid(None))
 
 
 def test_flatten_optional_with_default_and_missing_key() -> None:
@@ -798,6 +881,85 @@ def test_flatten_generic_rename_all(se: Any, de: Any) -> None:
     outer = Outer[int](a_b=1, inner=Inner[int](my_v=2))
     assert to_dict(outer) == {"aB": 1, "myV": 2}
     assert de(Outer[int], se(outer)) == outer
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_inner_rename_all(se: Any, de: Any) -> None:
+    # Flattened fields are named by the rename_all of their own class, as from_dict reads them
+    @serde(rename_all="pascalcase")
+    class Inner:
+        x_y: int
+
+    @serde
+    class Plain:
+        z_w: int
+
+    @serde(rename_all="pascalcase")
+    class Aliased:
+        v_u: int = field(alias=["vu"])  # type: ignore
+        skipped: int = field(skip=True, default=0)
+
+    @serde(rename_all="camelcase", deny_unknown_fields=True)
+    class Outer:
+        a_b: int
+        inner: Inner = field(flatten=True)
+        plain: Optional[Plain] = field(flatten=True, default=None)
+
+    outer = Outer(1, Inner(2), Plain(3))
+    assert to_dict(outer) == {"aB": 1, "XY": 2, "z_w": 3}
+    assert de(Outer, se(outer)) == outer
+
+    @serde
+    class Defaulted:
+        inner: Inner = field(flatten=True, default_factory=lambda: Inner(0))
+
+    assert to_dict(Defaulted(Inner(5))) == {"XY": 5}
+    assert de(Defaulted, se(Defaulted(Inner(5)))) == Defaulted(Inner(5))
+    assert from_dict(Defaulted, {}) == Defaulted(Inner(0))
+
+    @serde
+    class OptionalOuter:
+        inner: Optional[Inner] = field(flatten=True, default=None)
+
+    assert to_dict(OptionalOuter(Inner(5))) == {"XY": 5}
+    assert de(OptionalOuter, se(OptionalOuter(Inner(5)))) == OptionalOuter(Inner(5))
+    assert from_dict(OptionalOuter, {}) == OptionalOuter(None)
+
+    @serde
+    class AliasedOuter:
+        aliased: Aliased = field(flatten=True, default_factory=lambda: Aliased(0))
+
+    assert to_dict(AliasedOuter(Aliased(6))) == {"VU": 6}
+    assert de(AliasedOuter, se(AliasedOuter(Aliased(6)))) == AliasedOuter(Aliased(6))
+    assert from_dict(AliasedOuter, {"vu": 7}) == AliasedOuter(Aliased(7))
+    assert from_dict(AliasedOuter, {}) == AliasedOuter(Aliased(0))
+
+    @serde(rename_all="camelcase", deny_unknown_fields=True)
+    class OuterWithPlain:
+        a_b: int
+        plain: Plain = field(flatten=True)
+
+    outer_plain = OuterWithPlain(1, Plain(3))
+    assert to_dict(outer_plain) == {"aB": 1, "z_w": 3}
+    assert de(OuterWithPlain, se(outer_plain)) == outer_plain
+
+    @serde(rename_all="pascalcase")
+    class Deep:
+        d_e: int
+
+    @serde(rename_all="camelcase")
+    class Mid:
+        m_n: int
+        deep: Deep = field(flatten=True)
+
+    @serde(deny_unknown_fields=True)
+    class Top:
+        t_u: int
+        mid: Mid = field(flatten=True)
+
+    top = Top(1, Mid(2, Deep(3)))
+    assert to_dict(top) == {"t_u": 1, "mN": 2, "DE": 3}
+    assert de(Top, se(top)) == top
 
 
 @pytest.mark.parametrize("se,de", all_formats)
