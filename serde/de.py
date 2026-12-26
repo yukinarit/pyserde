@@ -1699,7 +1699,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     )
 
   {% if deny_unknown_fields and not has_flatten_dict %}
-  known_fields = {{ known_fields }}
+  known_fields = {{ known_fields | set_literal }}
   unknown_fields = set((data or {}).keys()) - known_fields
   if unknown_fields:
     raise SerdeError(f'unknown fields: {unknown_fields}, expected one of {known_fields}')
@@ -1708,7 +1708,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% if has_flatten_dict %}
-  __flatten_known_fields = {{ known_fields }}
+  __flatten_known_fields = {{ known_fields | set_literal }}
   __flatten_extra = {k: v for k, v in (data or {}).items() if k not in __flatten_known_fields}
   {% endif %}
 
@@ -1720,8 +1720,8 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% if child_scope %}
   __{{f.name}}_flatten_data = _project_flattened_data(
     data,
-    {{ child_scope.de_known_fields }},
-    {{ known_fields }},
+    {{ child_scope.de_known_fields | set_literal }},
+    {{ known_fields | set_literal }},
     {{ child_scope.de_has_flatten_dict }},
     {{ has_flatten_dict }},
   )
@@ -1833,15 +1833,17 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     {% if is_plain_class(t) -%}
     ensure(isinstance(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
     {% else -%}
-    ensure(is_bearable(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    ensure(is_bearable(res, {{typename(t)}}),
+           {{repr("object is not of type '" + typename(t) + "'")}})
     {% endif -%}
     return res
   except Exception as e:
-    errors.append(f" Failed to deserialize into {{typename(t)}}: {e}")
+    errors.append({{repr(" Failed to deserialize into " + typename(t) + ": ")}} + str(e))
   {% endif -%}
   {% endfor %}
   raise SerdeError("Can not deserialize " + repr(data) + " of type " + \
-          typename(type(data)) + " into {{union_name}}.\\nReasons:\\n" + "\\n".join(errors))
+          typename(type(data)) + {{repr(" into " + union_name)}} +
+          ".\\nReasons:\\n" + "\\n".join(errors))
 """,
             "literal": """
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
@@ -1849,11 +1851,24 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
              deserialize_numbers=None):
   if data in ({%- for v in literal_args -%}{{repr(v)}},{%- endfor -%}):
     return data
-  raise SerdeError("Can not deserialize " + repr(data) + " as {{literal_name}}.")
+  raise SerdeError("Can not deserialize " + repr(data) + {{repr(" as " + literal_name + ".")}})
   """,
         }
     )
 )
+
+
+def set_literal(s: set[str]) -> str:
+    """
+    Render a set of strings as a Python literal, sorted so that the generated code is the
+    same in every run (the order of a set of str depends on the hash seed).
+    """
+    if not s:
+        return "set()"
+    return "{" + ", ".join(repr(v) for v in sorted(s)) + "}"
+
+
+jinja2_env.filters["set_literal"] = set_literal
 
 
 def render_from_iter(
@@ -2094,6 +2109,7 @@ def render_union_func(
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
+        repr=repr,
     )
 
 
