@@ -668,7 +668,8 @@ def _generated_func(c: Any, o: Any, func_name: str) -> Callable[..., Any] | None
     """
     if type(o) is c or not isinstance(c, type):
         return None
-    scope: Scope | None = getattr(c, SERDE_SCOPE, None)
+    # Not getattr: a subclass without its own scope inherits the parent's.
+    scope: Scope | None = c.__dict__.get(SERDE_SCOPE)
     if scope is None:
         return None
     if GLOBAL_CLASS_DESERIALIZER and find_global_class_deserializer(c) is not None:
