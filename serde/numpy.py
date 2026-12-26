@@ -1,17 +1,20 @@
-from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from serde.compat import get_args, get_origin
 
+if TYPE_CHECKING:
+    from serde.de import DeField
+    from serde.se import SeField
 
-def fullname(klass):
+
+def fullname(klass: type) -> str:
     module = klass.__module__
     if module == "builtins":
         return klass.__qualname__  # avoid outputs like 'builtins.str'
     return module + "." + klass.__qualname__
 
 
-def is_numpy_type(typ) -> bool:
+def is_numpy_type(typ: Any) -> bool:
     return is_bare_numpy_array(typ) or is_numpy_scalar(typ) or is_numpy_array(typ)
 
 
@@ -23,9 +26,7 @@ try:
     import numpy as np
     import numpy.typing as npt
 
-    encode_numpy: Callable[[Any], Any] | None
-
-    def encode_numpy(obj: Any):
+    def encode_numpy(obj: Any) -> Any:
         if isinstance(obj, np.ndarray):
             return obj.tolist()
         if isinstance(obj, np.datetime64):
@@ -34,7 +35,7 @@ try:
             return obj.item()
         raise TypeError(f"Object of type {fullname(type(obj))} is not serializable")
 
-    def is_bare_numpy_array(typ) -> bool:
+    def is_bare_numpy_array(typ: Any) -> bool:
         """
         Test if the type is `np.ndarray` or `npt.NDArray` without type args.
 
@@ -49,31 +50,31 @@ try:
         """
         return typ in (np.ndarray, npt.NDArray)
 
-    def is_numpy_scalar(typ) -> bool:
+    def is_numpy_scalar(typ: Any) -> bool:
         try:
             return issubclass(typ, np.generic)
         except TypeError:
             return False
 
-    def is_numpy_datetime(typ) -> bool:
+    def is_numpy_datetime(typ: Any) -> bool:
         try:
             return issubclass(typ, np.datetime64)
         except TypeError:
             return False
 
-    def serialize_numpy_scalar(arg) -> str:
+    def serialize_numpy_scalar(arg: "SeField[Any]") -> str:
         return f"{arg.varname}.item()"
 
-    def deserialize_numpy_scalar(arg: Any) -> str:
+    def deserialize_numpy_scalar(arg: "DeField[Any]") -> str:
         return f"{fullname(arg.type)}({arg.data})"
 
-    def is_numpy_array(typ) -> bool:
+    def is_numpy_array(typ: Any) -> bool:
         origin = get_origin(typ)
         if origin is not None:
             typ = origin
         return typ is np.ndarray
 
-    def is_numpy_jaxtyping(typ) -> bool:
+    def is_numpy_jaxtyping(typ: Any) -> bool:
         try:
             import jaxtyping
 
@@ -84,20 +85,20 @@ try:
         except (ImportError, TypeError):
             return False
 
-    def serialize_numpy_array(arg) -> str:
+    def serialize_numpy_array(arg: "SeField[Any]") -> str:
         return f"{arg.varname}.tolist()"
 
-    def serialize_numpy_datetime(arg) -> str:
+    def serialize_numpy_datetime(arg: "SeField[Any]") -> str:
         return f"{arg.varname}.item().isoformat()"
 
-    def deserialize_numpy_array(arg) -> str:
+    def deserialize_numpy_array(arg: "DeField[Any]") -> str:
         if is_bare_numpy_array(arg.type):
             return f"numpy.array({arg.data})"
 
         dtype = fullname(arg[1][0].type)
         return f"numpy.array({arg.data}, dtype={dtype})"
 
-    def deserialize_numpy_jaxtyping_array(arg) -> str:
+    def deserialize_numpy_jaxtyping_array(arg: "DeField[Any]") -> str:
         dtype = f"numpy.{arg.type.dtypes[-1]}"
         return f"numpy.array({arg.data}, dtype={dtype})"
 
@@ -109,36 +110,37 @@ try:
         return np.array(arg, dtype=dtype)
 
 except ImportError:
-    encode_numpy = None
+    # Marks numpy as unavailable; checked by `is_numpy_available`.
+    encode_numpy = None  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType]
 
-    def is_numpy_scalar(typ) -> bool:
+    def is_numpy_scalar(typ: Any) -> bool:
         return False
 
-    def is_numpy_datetime(typ) -> bool:
+    def is_numpy_datetime(typ: Any) -> bool:
         return False
 
-    def serialize_numpy_scalar(arg) -> str:
+    def serialize_numpy_scalar(arg: "SeField[Any]") -> str:
         return ""
 
-    def deserialize_numpy_scalar(arg):
+    def deserialize_numpy_scalar(arg: "DeField[Any]") -> str:
         return ""
 
-    def is_numpy_array(typ) -> bool:
+    def is_numpy_array(typ: Any) -> bool:
         return False
 
-    def is_numpy_jaxtyping(typ) -> bool:
+    def is_numpy_jaxtyping(typ: Any) -> bool:
         return False
 
-    def serialize_numpy_array(arg) -> str:
+    def serialize_numpy_array(arg: "SeField[Any]") -> str:
         return ""
 
-    def serialize_numpy_datetime(arg) -> str:
+    def serialize_numpy_datetime(arg: "SeField[Any]") -> str:
         return ""
 
-    def deserialize_numpy_array(arg) -> str:
+    def deserialize_numpy_array(arg: "DeField[Any]") -> str:
         return ""
 
-    def deserialize_numpy_jaxtyping_array(arg) -> str:
+    def deserialize_numpy_jaxtyping_array(arg: "DeField[Any]") -> str:
         return ""
 
     def deserialize_numpy_array_direct(typ: Any, arg: Any) -> Any:

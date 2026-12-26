@@ -2,7 +2,7 @@ SHELL:=/bin/bash
 PYTHON ?= python
 UV ?= uv
 
-.PHONY: all setup build test examples coverage fmt check docs open-docs bench
+.PHONY: all setup build test examples fmt check check-format lint typecheck docs open-docs bench
 
 all: setup pep8 mypy docs test examples
 
@@ -23,14 +23,23 @@ test:
 examples:
 	$(UV) run $(PYTHON) examples/runner.py
 
-coverage:
-	$(UV) run pytest tests --doctest-modules serde -v -nauto --cov=serde --cov-report term --cov-report xml --cov-report html
-
 fmt:
 	$(UV) run pre-commit run black -a
 
 check:
 	$(UV) run pre-commit run -a
+
+check-format:
+	$(UV) run pre-commit run trailing-whitespace -a
+	$(UV) run pre-commit run end-of-file-fixer -a
+	$(UV) run pre-commit run black -a
+
+lint:
+	$(UV) run pre-commit run ruff -a
+
+typecheck:
+	$(UV) run pre-commit run pyright -a
+	$(UV) run pre-commit run mypy -a
 
 docs:
 	$(UV) run mkdocs build

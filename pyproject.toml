@@ -13,12 +13,13 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Python :: Implementation :: PyPy",
 ]
 dynamic = ["version"]
 dependencies = [
-  "typing_extensions>=4.1.0,<4.17.0",
+  "typing_extensions>=4.13.0,<4.17.0",
   "casefy",
   "jinja2",
   "plum-dispatch>=2.3",
@@ -26,7 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-msgpack = ["msgpack"]
+msgpack = ["msgpack>=1.2.3"]
 toml = [
   "tomli-w",
 ]
@@ -38,7 +39,7 @@ jaxtyping = ["jaxtyping"]
 orjson = ["orjson"]
 sqlalchemy = ["sqlalchemy>2"]
 all = [
-  "msgpack",
+  "msgpack>=1.2.3",
   "tomli-w",
   "pyyaml",
   "numpy>1.22.0,<3.0.0",
@@ -55,24 +56,22 @@ Homepage = "https://github.com/yukinarit/pyserde"
 dev = [
   "pyyaml",
   "tomli-w",
-  "msgpack",
+  "msgpack>=1.2.3",
   "numpy>1.22.0,<3.0.0",
-  "mypy==1.19.1",
-  "black==26.5.1",
-  "pyright==1.1.410",
-  "ruff==0.15.9",
+  "mypy==2.5.0",
+  "black==26.12.0",
+  "pyright==1.1.414",
+  "ruff==0.17.8",
   "pytest",
-  "pytest-cov",
   "pytest-watch",
   "pytest-flake8",
-  "coverage==7.16.0",
   "mkdocs>=1.6",
   "mkdocs-material>=9.5",
   "mkdocstrings[python]>=0.24",
   "mkdocs-static-i18n>=1.2",
   "mike>=2.0",
-  "more-itertools>=10.5.0,<10.9",
-  "pre-commit==4.6.2",
+  "more-itertools>=10.5.0,<11.3",
+  "pre-commit==4.7.0",
   "pytest-xdist>=3.5.0,<4.0",
   "types-PyYAML>=6.0.9,<7.0",
   "msgpack-types>=0.5,<0.9",
@@ -95,6 +94,10 @@ packages = ["serde"]
 target-version = ["py311"]
 line-length = 100
 
+[tool.pytest.ini_options]
+addopts = "-v -ra --strict-markers"
+xfail_strict = true
+
 [tool.pyright]
 include = [
   "examples",
@@ -104,6 +107,7 @@ include = [
   "serde/json.py",
   "serde/se.py",
   "serde/de.py",
+  "serde/numpy.py",
   "serde/msgpack.py",
   "serde/toml.py",
   "serde/yaml.py",
@@ -115,14 +119,16 @@ include = [
   "tests/test_flatten.py",
   "tests/test_lazy_type_evaluation.py",
   "tests/test_type_check.py",
+  "tests/test_typing.py",
   "tests/data.py",
 ]
 exclude = [
-  "serde/numpy.py",
   "serde/__init__.py",
   "examples/type_numpy_jaxtyping.py"
 ]
 pythonVersion = "3.12"
+# PEP 747 TypeForm. Required for pyright to resolve union type expressions.
+enableExperimentalFeatures = true
 reportMissingImports = false
 reportUnhashable = false
 reportAttributeAccessIssue = false
@@ -130,8 +136,9 @@ reportAttributeAccessIssue = false
 [tool.mypy]
 strict = true
 ignore_missing_imports = true
+# PEP 747 TypeForm. Can be dropped once mypy enables it by default.
+enable_incomplete_feature = ["TypeForm"]
 exclude = [
-  "serde/numpy.py",
   "examples/alias.py",
   "examples/generics_pep695.py",
   "examples/custom_class_serializer.py",

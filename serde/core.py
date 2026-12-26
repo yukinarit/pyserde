@@ -28,6 +28,7 @@ from .compat import (
     T,
     SerdeError,
     dataclass_fields,
+    get_dataclass_type,
     get_origin,
     is_bare_counter,
     is_bare_deque,
@@ -97,6 +98,8 @@ SETTINGS = {"debug": False}
 class UnionCacheKey:
     union: Hashable
     tagging: Tagging
+    # Union[int, str] == Union[str, int], but the generated code depends on the order.
+    order: str
 
 
 def init(debug: bool = False) -> None:
@@ -182,7 +185,7 @@ class Cache:
         the class and store it in the cache.
         """
         union_cls, tagging = _extract_from_with_tagging(cls)
-        cache_key = UnionCacheKey(union=union_cls, tagging=tagging)
+        cache_key = UnionCacheKey(union=union_cls, tagging=tagging, order=repr(union_cls))
         wrapper = self.classes.get(cache_key)
         return wrapper or self._generate_union_class(cls)
 
@@ -194,7 +197,7 @@ class Cache:
         import serde
 
         union_cls, tagging = _extract_from_with_tagging(cls)
-        cache_key = UnionCacheKey(union=union_cls, tagging=tagging)
+        cache_key = UnionCacheKey(union=union_cls, tagging=tagging, order=repr(union_cls))
         class_name = union_func_name(
             f"{tagging.produce_unique_class_name()}Union", list(type_args(union_cls))
         )
@@ -286,6 +289,10 @@ class Scope:
     transparent: bool = False
     """If True, serialize/deserialize as the single inner field (serde-rs `transparent`)."""
 
+    se_plain: bool = False
+    """ True when no class-level option of serialize changes the output of to_dict, so
+    the output depends only on the fields (see serde.passthrough) """
+
     def __repr__(self) -> str:
         res: list[str] = []
 
@@ -370,6 +377,33 @@ def add_func(serde_scope: Scope, func_name: str, func_code: str, globals: dict[s
 
     if SETTINGS["debug"]:
         serde_scope.code[func_name] = code
+
+
+def is_plain_class(typ: Any) -> bool:
+    """
+    Test if `is_instance(obj, typ)` is the same as `isinstance(obj, typ)`: `typ` is a
+    dataclass, or a class that none of the special cases in `is_instance` handle, e.g.
+    `int`, `str` or an `Enum`. Generated code can then use the faster `isinstance`.
+    """
+    if not isinstance(typ, type):
+        return False
+    if dataclasses.is_dataclass(typ):
+        return True
+    return not (
+        is_opt(typ)
+        or is_union(typ)
+        or is_list(typ)
+        or is_set(typ)
+        or is_tuple(typ)
+        or is_counter(typ)
+        or is_typeddict(typ)
+        or is_dict(typ)
+        or is_deque(typ)
+        or is_generic(typ)
+        or is_literal(typ)
+        or is_new_type_primitive(typ)
+        or is_any(typ)
+    )
 
 
 def is_instance(obj: Any, typ: Any) -> bool:
@@ -598,7 +632,7 @@ def skip_if_none(v: Any) -> Any:
 
 
 def skip_if_default(v: Any, default: Any | None = None) -> Any:
-    if isinstance(default, dataclasses._MISSING_TYPE):
+    if default is dataclasses.MISSING:
         return False
 
     serialized_default = default
@@ -688,14 +722,14 @@ class Field(Generic[T]):
     """ Type of Field """
     name: str | None
     """ Name of Field """
-    default: Any = field(default_factory=dataclasses._MISSING_TYPE)
+    default: Any = field(default_factory=lambda: dataclasses.MISSING)
     """ Default value of Field """
-    default_factory: Any = field(default_factory=dataclasses._MISSING_TYPE)
+    default_factory: Any = field(default_factory=lambda: dataclasses.MISSING)
     """ Default factory method of Field """
-    init: bool = field(default_factory=dataclasses._MISSING_TYPE)
-    repr: Any = field(default_factory=dataclasses._MISSING_TYPE)
-    hash: Any = field(default_factory=dataclasses._MISSING_TYPE)
-    compare: Any = field(default_factory=dataclasses._MISSING_TYPE)
+    init: bool = field(default_factory=lambda: dataclasses.MISSING)
+    repr: Any = field(default_factory=lambda: dataclasses.MISSING)
+    hash: Any = field(default_factory=lambda: dataclasses.MISSING)
+    compare: Any = field(default_factory=lambda: dataclasses.MISSING)
     metadata: Mapping[str, Any] = field(default_factory=dict)
     kw_only: bool = False
     case: str | None = None
@@ -744,12 +778,12 @@ class Field(Generic[T]):
 
         if skip_if_default_flag:
             default_value: Any
-            if not isinstance(f.default, dataclasses._MISSING_TYPE):
+            if f.default is not dataclasses.MISSING:
                 default_value = f.default
-            elif not isinstance(f.default_factory, dataclasses._MISSING_TYPE):
+            elif f.default_factory is not dataclasses.MISSING:
                 default_value = f.default_factory()
             else:
-                default_value = dataclasses._MISSING_TYPE
+                default_value = dataclasses.MISSING
 
             skip_if_def = functools.partial(skip_if_default, default=default_value)
             skip_if_default_func = Func(skip_if_def, cls.mangle(f, "skip_if_default"))
@@ -775,7 +809,7 @@ class Field(Generic[T]):
             flatten = FlattenOpts()
         if flatten:
             is_valid_flatten_type = (
-                dataclasses.is_dataclass(f.type)
+                get_dataclass_type(f.type) is not None
                 or is_opt_dataclass(f.type)
                 or is_flatten_dict(f.type)
             )
@@ -789,8 +823,8 @@ class Field(Generic[T]):
 
         skip_deserializing = f.metadata.get("serde_skip_deserializing")
         if skip_deserializing and f.init:
-            has_def = not isinstance(f.default, dataclasses._MISSING_TYPE)
-            has_def_factory = not isinstance(f.default_factory, dataclasses._MISSING_TYPE)
+            has_def = f.default is not dataclasses.MISSING
+            has_def_factory = f.default_factory is not dataclasses.MISSING
             if not (has_def or has_def_factory or f.metadata.get("serde_skip")):
                 raise SerdeError(
                     f"Field {f.name!r} sets skip_deserializing=True but lacks default or "
@@ -1273,7 +1307,7 @@ def has_default(field: Field[Any]) -> bool:
     >>> has_default(dataclasses.fields(C)[1])
     True
     """
-    return not isinstance(field.default, dataclasses._MISSING_TYPE)
+    return field.default is not dataclasses.MISSING
 
 
 def has_default_factory(field: Field[Any]) -> bool:
@@ -1289,7 +1323,7 @@ def has_default_factory(field: Field[Any]) -> bool:
     >>> has_default_factory(dataclasses.fields(C)[1])
     True
     """
-    return not isinstance(field.default_factory, dataclasses._MISSING_TYPE)
+    return field.default_factory is not dataclasses.MISSING
 
 
 class ClassSerializer(Protocol):
@@ -1331,6 +1365,10 @@ class ClassDeserializer(Protocol):
 
 
 GLOBAL_CLASS_SERIALIZER: list[ClassSerializer] = []
+
+JSON_PASSTHROUGH_CHECKS: dict[type[Any], Callable[[Any], bool] | None] = {}
+""" Cache of serde.passthrough. serialize clears it, since a class it decorates can change
+the result for any class that has a field of that class. """
 
 GLOBAL_CLASS_DESERIALIZER: list[ClassDeserializer] = []
 

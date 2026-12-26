@@ -9,16 +9,20 @@ from beartype.roar import BeartypeCallHintViolation
 from typing import (
     ClassVar,
     Generic,
+    NewType,
     Optional,
     TypeVar,
     Any,
+    Union,
 )
-from collections import defaultdict
+from collections import Counter, OrderedDict, defaultdict
+from types import MappingProxyType
 
 import pytest
 
 import serde
 import serde.toml
+import serde.yaml
 
 from . import data
 from .common import (
@@ -30,8 +34,10 @@ from .common import (
     format_toml,
     format_tuple,
     format_yaml,
+    formats_except,
     opt_case,
     opt_case_ids,
+    type_format_params,
     type_ids,
     types,
 )
@@ -41,14 +47,10 @@ log = logging.getLogger("test")
 serde.init(True)
 
 
-@pytest.mark.parametrize("t,T,f", types, ids=type_ids())
+@pytest.mark.parametrize("t,T,se,de", type_format_params())
 @pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
-@pytest.mark.parametrize("se,de", all_formats)
-def test_simple(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
+def test_simple(se: Any, de: Any, opt: Any, t: Any, T: Any) -> None:
     log.info(f"Running test with se={se.__name__} de={de.__name__} opts={opt}")
-
-    if f(se, de, opt):
-        return
 
     @serde.serde(**opt)
     class C:
@@ -59,13 +61,9 @@ def test_simple(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
     assert c == de(C, se(c))
 
 
-@pytest.mark.parametrize("t,T,f", types, ids=type_ids())
+@pytest.mark.parametrize("t,T,se,de", type_format_params())
 @pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
-@pytest.mark.parametrize("se,de", all_formats)
-def test_nested(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
-    if f(se, de, opt):
-        return
-
+def test_nested(se: Any, de: Any, opt: Any, t: Any, T: Any) -> None:
     @serde.serde(**opt)
     class Nested:
         t: T
@@ -78,13 +76,9 @@ def test_nested(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
     assert c == de(C, se(c))
 
 
-@pytest.mark.parametrize("t,T,f", types, ids=type_ids())
+@pytest.mark.parametrize("t,T,se,de", type_format_params(formats_except(format_toml)))
 @pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
-@pytest.mark.parametrize(
-    "se,de",
-    (format_dict + format_json + format_yaml + format_msgpack + format_pickle + format_tuple),
-)
-def test_without_dataclass(se: Any, de: Any, opt: Any, t: Any, T: Any, f: Any) -> None:
+def test_without_dataclass(se: Any, de: Any, opt: Any, t: Any, T: Any) -> None:
     assert t == de(T, se(t))
 
 
@@ -279,6 +273,37 @@ def test_dict_with_numeric_keys(se: Any, de: Any, opt: Any) -> None:
         # the numeric key.
         p = Foo({1: "a", 2: "b"}, {1.5: "x", 2.0: "y"})
         assert p == de(Foo, se(p))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (dict[float, str], {1.5: "x", 2.0: "y"}),
+        (dict[str, dict[float, int]], {"a": {1.5: 1}}),
+        (list[dict[float, int]], [{1.5: 1}, {2.5: 2}]),
+        (Optional[dict[float, int]], {1.5: 1}),
+        (OrderedDict[float, int], OrderedDict({1.5: 1, 2.5: 2})),
+        (defaultdict[float, int], defaultdict(int, {1.5: 1})),
+        (Counter[float], Counter({1.5: 2})),
+    ],
+    ids=["dict", "nested", "list", "optional", "ordered_dict", "defaultdict", "counter"],
+)
+def test_top_level_dict_with_float_keys(se: Any, de: Any, typ: Any, value: Any) -> None:
+    # Msgpack and Toml can not represent non string keys.
+    if se not in (serde.msgpack.to_msgpack, serde.toml.to_toml):
+        # JSON stringifies the key 1.5 as "1.5". There is no dataclass field here, so
+        # the key is read by from_obj, which must not give the text to deserialize_numbers.
+        result = de(typ, se(value))
+        assert result == value
+        assert type(result) is type(value)
+
+
+def test_top_level_dict_with_a_key_that_is_not_a_float() -> None:
+    from serde.json import from_json
+
+    with pytest.raises(serde.SerdeError):
+        from_json(dict[float, int], '{"x":1}')
 
 
 def test_deserialize_enum_helper() -> None:
@@ -624,7 +649,7 @@ def test_default(se: Any, de: Any) -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle),
+    formats_except(format_toml),
 )
 def test_list_pri(se: Any, de: Any) -> None:
     p = [data.PRI, data.PRI]
@@ -636,7 +661,7 @@ def test_list_pri(se: Any, de: Any) -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle),
+    formats_except(format_toml),
 )
 def test_dict_pri(se: Any, de: Any) -> None:
     p = {"1": data.PRI, "2": data.PRI}
@@ -691,10 +716,9 @@ def test_rename_msgpack(se: Any, de: Any) -> None:
     assert f == de(Foo, se(f, named=False), named=False)
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_json + format_yaml + format_toml + format_pickle)
-)
-def test_rename_formats(se: Any, de: Any) -> None:
+def test_rename_formats(named_fmt: Any) -> None:
+    se, de = named_fmt
+
     @serde.serde(rename_all="camelcase")
     class Foo:
         class_name: str
@@ -703,10 +727,9 @@ def test_rename_formats(se: Any, de: Any) -> None:
     assert f == de(Foo, se(f))
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_json + format_yaml + format_toml + format_pickle)
-)
-def test_alias(se: Any, de: Any) -> None:
+def test_alias(named_fmt: Any) -> None:
+    se, de = named_fmt
+
     @serde.serde
     class Foo:
         a: str = serde.field(alias=["b", "c", "d"])  # type: ignore[literal-required]
@@ -745,6 +768,8 @@ def test_rename_and_alias() -> None:
 
     f = Foo(a=1)
     assert '{"z":1}' == serde.json.to_json(f)
+    assert f == serde.json.from_json(Foo, serde.json.to_json(f))
+    assert f == serde.json.from_json(Foo, '{"z":1,"b":10}')
     ff = serde.json.from_json(Foo, '{"b":10}')
     assert ff.a == 10
 
@@ -756,6 +781,7 @@ def test_rename_all_and_alias() -> None:
 
     f = Foo(1)
     assert '{"AField":1}' == serde.json.to_json(f)
+    assert f == serde.json.from_json(Foo, serde.json.to_json(f))
     ff = serde.json.from_json(Foo, '{"b_field":1}')  # alias is not renamed
     assert f == ff
 
@@ -782,6 +808,31 @@ def test_optional_and_alias() -> None:
     assert Foo(None) == serde.json.from_json(Foo, '{"c":1}')
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_rename_and_alias_all_formats(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        a: int = serde.field(rename="z", alias=["b"])  # type: ignore[literal-required]
+        o: Optional[int] = serde.field(rename="y", alias=["c"])  # type: ignore[literal-required]
+
+    f = Foo(a=1, o=2)
+    assert f == de(Foo, se(f))
+
+
+def test_optional_rename_and_alias() -> None:
+    @serde.serde
+    class Foo:
+        a: Optional[int] = serde.field(rename="z", alias=["b"])  # type: ignore[literal-required]
+
+    assert {"z": 1} == serde.to_dict(Foo(1))
+    assert Foo(1) == serde.from_dict(Foo, serde.to_dict(Foo(1)))
+    assert Foo(1) == serde.from_dict(Foo, {"b": 1})
+    assert Foo(1) == serde.from_dict(Foo, {"z": 1, "b": 10})
+    assert Foo(None) == serde.from_dict(Foo, {})
+    assert Foo(None) == serde.json.from_json(Foo, '{"z":null}')
+    assert Foo(1) == serde.json.from_json(Foo, '{"b":1}')
+
+
 def test_default_and_rename() -> None:
     @serde.serde
     class Foo:
@@ -802,6 +853,7 @@ def test_default_rename_and_alias() -> None:
 
     f = Foo(a=1)
     assert '{"z":1}' == serde.json.to_json(f)
+    assert f == serde.json.from_json(Foo, serde.json.to_json(f))
     ff = serde.json.from_json(Foo, '{"b":10}')
     assert ff.a == 10
     ff = serde.json.from_json(Foo, '{"e":10}')
@@ -901,7 +953,7 @@ def test_skip() -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_json + format_msgpack + format_yaml + format_toml + format_pickle),
+    formats_except(format_tuple),
 )
 def test_skip_if(se: Any, de: Any) -> None:
     @serde.serde
@@ -934,7 +986,7 @@ def test_skip_if_false(se: Any, de: Any) -> None:
 
 @pytest.mark.parametrize(
     "se,de",
-    (format_dict + format_json + format_msgpack + format_yaml + format_toml + format_pickle),
+    formats_except(format_tuple),
 )
 def test_skip_if_overrides_skip_if_false(se: Any, de: Any) -> None:
     @serde.serde
@@ -1056,6 +1108,38 @@ def test_inheritance(se: Any, de: Any) -> None:
     assert derived == de(Derived, se(derived))
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_plain_dataclass_subclass_of_serde_class(se: Any, de: Any) -> None:
+    from dataclasses import dataclass
+
+    @serde.serde
+    class Base:
+        a: int
+
+    @dataclass
+    class Derived(Base):
+        b: int = 2
+
+    @serde.serde
+    class Holder:
+        d: Derived
+        ds: list[Derived]
+        od: Derived | None = None
+
+    derived = Derived(1, 3)
+    assert serde.to_dict(derived) == {"a": 1, "b": 3}
+    assert derived == de(Derived, se(derived))
+    assert [derived] == serde.from_dict(list[Derived], serde.to_dict([derived]))
+
+    holder = Holder(derived, [derived], derived)
+    assert holder == de(Holder, se(holder))
+
+    # The base class still uses its own generated code.
+    base = Base(1)
+    assert serde.to_dict(base) == {"a": 1}
+    assert base == de(Base, se(base))
+
+
 @pytest.mark.parametrize("se,de", format_msgpack)
 def test_duplicate_decorators(se: Any, de: Any) -> None:
     from dataclasses import dataclass
@@ -1172,6 +1256,53 @@ def test_skip_with_unsupported_types() -> None:
     assert restored_bar.items == []
 
 
+def test_custom_field_serializer_with_unsupported_union_types() -> None:
+    """https://github.com/yukinarit/pyserde/issues/824"""
+
+    class UnsupportedClass:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    def se_unsupported(v: UnsupportedClass | None) -> str | None:
+        return v.value if v else None
+
+    def de_unsupported(v: str | None) -> UnsupportedClass | None:
+        return UnsupportedClass(v) if v else None
+
+    @serde.serde
+    @dataclasses.dataclass(frozen=True)
+    class Foo:
+        a: UnsupportedClass | None = serde.field(
+            default=None, serializer=se_unsupported, deserializer=de_unsupported
+        )
+        b: list[UnsupportedClass | int] = serde.field(
+            default_factory=list,
+            serializer=lambda xs: [x.value if isinstance(x, UnsupportedClass) else x for x in xs],
+            deserializer=lambda xs: [UnsupportedClass(x) if isinstance(x, str) else x for x in xs],
+        )
+
+    d = serde.to_dict(Foo(UnsupportedClass("foo"), [UnsupportedClass("bar"), 10]))
+    assert d == {"a": "foo", "b": ["bar", 10]}
+    restored = serde.from_dict(Foo, d)
+    assert isinstance(restored.a, UnsupportedClass)
+    assert restored.a.value == "foo"
+    assert isinstance(restored.b[0], UnsupportedClass)
+    assert restored.b[0].value == "bar"
+    assert restored.b[1] == 10
+
+    assert serde.to_dict(Foo()) == {"a": None, "b": []}
+    assert serde.from_dict(Foo, {"a": None}).a is None
+
+    # Only a custom serializer is given, so deserialization still can't be generated.
+    with pytest.raises(serde.SerdeError) as ex:
+
+        @serde.serde
+        class Bar:
+            a: UnsupportedClass | None = serde.field(serializer=se_unsupported)
+
+    assert str(ex.value).startswith("Unsupported type: UnsupportedClass")
+
+
 def test_dataclass_inheritance() -> None:
     @serde.serde
     class Base:
@@ -1274,6 +1405,28 @@ def test_exception_to_from_obj() -> None:
     assert str(exc_info.value) == "missing required field 'a' while deserializing Foo"
 
 
+def test_from_dict_rejects_non_mapping() -> None:
+    @serde.serde
+    class Foo:
+        a: str = "none"
+
+    @serde.serde
+    class Bar:
+        foo: Foo
+
+    for value in ([], ["a"], "", "a", ()):
+        with pytest.raises(serde.SerdeError, match="expected a mapping"):
+            serde.from_dict(Foo, value)
+        with pytest.raises(serde.SerdeError, match="expected a mapping"):
+            serde.from_dict(Bar, {"foo": value})
+
+    assert serde.from_dict(Foo, {}) == Foo()
+    assert serde.from_dict(Foo, {"a": "b"}) == Foo("b")
+    assert serde.from_dict(Bar, {"foo": {}}) == Bar(Foo())
+    assert serde.from_dict(Foo, OrderedDict(a="b")) == Foo("b")
+    assert serde.from_dict(Foo, MappingProxyType({"a": "b"})) == Foo("b")
+
+
 def test_user_error() -> None:
     class MyException(Exception):
         pass
@@ -1334,6 +1487,87 @@ def test_defaultdict_invalid_value_type() -> None:
 
     with pytest.raises(serde.SerdeError):
         serde.json.from_json(defaultdict, '{"k":[1,2]}')
+
+
+def test_ordereddict() -> None:
+    @serde.serde
+    class Foo:
+        v: OrderedDict[str, list[int]]
+
+    f = Foo(OrderedDict([("z", [1]), ("a", [2, 3])]))
+    assert '{"v":{"z":[1],"a":[2,3]}}' == serde.json.to_json(f)
+    ff = serde.json.from_json(Foo, '{"v":{"z":[1],"a":[2,3]}}')
+    assert f == ff
+    assert isinstance(ff.v, OrderedDict)
+    assert list(ff.v) == ["z", "a"]
+    assert isinstance(serde.from_dict(Foo, serde.to_dict(f)).v, OrderedDict)
+    assert isinstance(serde.from_tuple(Foo, serde.to_tuple(f)).v, OrderedDict)
+
+    od = serde.json.from_json(OrderedDict[str, list[int]], '{"z":[1],"a":[2,3]}')
+    assert isinstance(od, OrderedDict)
+    assert list(od) == ["z", "a"]
+
+
+def test_ordereddict_in_container() -> None:
+    @serde.serde
+    class Foo:
+        v: Optional[OrderedDict[int, str]]
+        w: list[OrderedDict[str, int]]
+
+    f = Foo(OrderedDict([(2, "b"), (1, "a")]), [OrderedDict(x=1)])
+    ff = serde.json.from_json(Foo, serde.json.to_json(f))
+    assert f == ff
+    assert isinstance(ff.v, OrderedDict)
+    assert list(ff.v) == [2, 1]
+    assert isinstance(ff.w[0], OrderedDict)
+
+
+@pytest.mark.parametrize(
+    "se,de",
+    (format_dict + format_tuple + format_json + format_msgpack + format_yaml + format_pickle),
+)
+def test_ordereddict_top_level(se: Any, de: Any) -> None:
+    od = OrderedDict([("z", 1), ("a", 2), ("m", 3)])
+    restored = de(OrderedDict[str, int], se(od))
+    assert isinstance(restored, OrderedDict)
+    assert dict(restored) == dict(od)
+    if se is not serde.yaml.to_yaml:
+        # to_yaml sorts the keys (a known limit, see #843), so only the other formats
+        # keep the order.
+        assert list(restored) == ["z", "a", "m"]
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_ordereddict_in_union(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        v: Union[OrderedDict[str, int], int]
+
+    f = Foo(OrderedDict([("z", 1), ("a", 2)]))
+    ff = de(Foo, se(f))
+    assert isinstance(ff.v, OrderedDict)
+    assert dict(ff.v) == {"z": 1, "a": 2}
+    if se is not serde.yaml.to_yaml:
+        # to_yaml sorts the keys (a known limit, see #843).
+        assert list(ff.v) == ["z", "a"]
+
+    f = Foo(3)
+    assert de(Foo, se(f)) == f
+
+    assert isinstance(serde.from_dict(Foo, {"v": {"z": 1}}).v, OrderedDict)
+    assert serde.from_dict(Foo, {"v": 3}) == Foo(3)
+
+
+def test_ordereddict_wrong_value_type() -> None:
+    @serde.serde
+    class Foo:
+        v: OrderedDict[str, int]
+
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(Foo, {"v": {"z": "x"}})
+
+    with pytest.raises(serde.SerdeError):
+        serde.json.from_json(Foo, '{"v":{"z":"x"}}')
 
 
 def test_class_var() -> None:
@@ -1582,3 +1816,207 @@ def test_generic_with_generic_dataclass_arg() -> None:
     # Nested more than one level deep also works.
     f3 = Foo(Bar(Bar(10)))
     assert f3 == serde.json.from_json(Foo[Bar[Bar[int]]], serde.json.to_json(f3))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_new_type_container(se: Any, de: Any) -> None:
+    Bare = NewType("Bare", dict)  # type: ignore[type-arg]
+    Mapping = NewType("Mapping", dict[str, int])
+    Ids = NewType("Ids", list[int])
+
+    @serde.serde
+    class Foo:
+        bare: Bare
+        mapping: Mapping
+        ids: Ids
+
+    f = Foo(Bare({"a": "b"}), Mapping({"x": 1}), Ids([1, 2]))
+    assert f == de(Foo, se(f))
+
+
+def test_new_type_container_nested_dataclass() -> None:
+    @dataclasses.dataclass
+    class Item:
+        v: int
+
+    Items = NewType("Items", list[Item])
+    Named = NewType("Named", dict[str, Item | None])
+
+    @serde.serde
+    class Foo:
+        items: Items
+        named: Named
+
+    f = Foo(Items([Item(1)]), Named({"a": Item(2), "b": None}))
+    assert {"items": [{"v": 1}], "named": {"a": {"v": 2}, "b": None}} == serde.to_dict(f)
+    assert f == serde.from_dict(Foo, serde.to_dict(f))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_new_type_container_optional_and_union(se: Any, de: Any) -> None:
+    Ids = NewType("Ids", list[int])
+    Mapping = NewType("Mapping", dict[str, int])
+
+    @serde.serde
+    class Foo:
+        opt: Optional[Ids]
+        union: Ids | str
+        union_rev: str | Mapping
+        nested: list[Ids]
+
+    for f in [
+        Foo(Ids([1]), Ids([2]), Mapping({"x": 1}), [Ids([3])]),
+        Foo(None, "s", "t", []),
+    ]:
+        assert f == de(Foo, se(f))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_new_type_dataclass(se: Any, de: Any) -> None:
+    @serde.serde
+    class Item:
+        v: int
+
+    NItem = NewType("NItem", Item)
+    NIds = NewType("NIds", NewType("Ids", list[int]))  # type: ignore[valid-newtype]
+
+    @serde.serde
+    class Foo:
+        item: NItem
+        ids: NIds
+
+    f = Foo(NItem(Item(1)), NIds([1, 2]))  # type: ignore[arg-type]
+    assert f == de(Foo, se(f))
+
+
+def test_new_type_container_type_check() -> None:
+    Ids = NewType("Ids", list[int])
+
+    @serde.serde
+    class Foo:
+        ids: Ids
+
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(Foo, {"ids": ["x"]})
+
+    @serde.serde(type_check=serde.coerce)
+    class Bar:
+        ids: Ids
+
+    assert serde.from_dict(Bar, {"ids": ["1"]}) == Bar(Ids([1]))
+
+
+def test_new_type_container_top_level() -> None:
+    @serde.serde
+    class Item:
+        v: int
+
+    Items = NewType("Items", list[Item])
+    NItem = NewType("NItem", Item)
+    Named = NewType("Named", dict[str, Optional[Item]])
+
+    assert serde.from_dict(Items, [{"v": 1}]) == [Item(1)]
+    assert serde.from_dict(NItem, {"v": 1}) == Item(1)
+    assert serde.from_dict(Named, {"a": {"v": 1}, "b": None}) == {"a": Item(1), "b": None}
+    assert serde.json.from_json(Items, '[{"v": 1}]') == [Item(1)]
+    assert serde.json.to_json(Items([Item(1)])) == '[{"v":1}]'
+    assert serde.toml.from_toml(NItem, "v = 1") == Item(1)
+
+
+def test_to_dict_literal_and_field_paths() -> None:
+    # to_dict builds the dict as one literal when skip_none is False and every field
+    # is a plain key. Other classes, and skip_none=True, use the per-field code.
+    # Both must give the same keys, values and order.
+    @serde.serde(rename_all="camelcase")
+    class Inner:
+        inner_value: int
+        maybe: Optional[str]
+
+    @serde.serde
+    class Plain:
+        a: int
+        b: Optional[str]
+        renamed: int = serde.field(rename="Renamed")
+        hidden: int = serde.field(default=0, skip=True)
+        inner: Optional[Inner] = None
+
+    p = Plain(1, None, 2, 3, Inner(4, None))
+    assert serde.to_dict(p) == {
+        "a": 1,
+        "b": None,
+        "Renamed": 2,
+        "inner": {"innerValue": 4, "maybe": None},
+    }
+    assert list(serde.to_dict(p)) == ["a", "b", "Renamed", "inner"]
+    assert serde.to_dict(p, skip_none=True) == {"a": 1, "Renamed": 2, "inner": {"innerValue": 4}}
+    assert serde.from_dict(Plain, serde.to_dict(p)) == Plain(1, None, 2, 0, Inner(4, None))
+
+    # skip_if and flatten need the per-field code.
+    @serde.serde
+    class WithSkipIf:
+        a: int
+        b: list[int] = serde.field(default_factory=list, skip_if_false=True)
+
+    assert serde.to_dict(WithSkipIf(1)) == {"a": 1}
+    assert serde.to_dict(WithSkipIf(1, [2])) == {"a": 1, "b": [2]}
+
+    @serde.serde
+    class Point:
+        x: int
+        y: Optional[int]
+
+    @serde.serde
+    class Flattened:
+        a: int
+        point: Point = serde.field(flatten=True)
+
+    assert serde.to_dict(Flattened(1, Point(2, None))) == {"a": 1, "x": 2, "y": None}
+
+    T = TypeVar("T")
+
+    @serde.serde
+    class Box(Generic[T]):
+        value: T
+        rest: Optional[T] = None
+
+    assert serde.to_dict(Box[Inner](Inner(1, None))) == {
+        "value": {"innerValue": 1, "maybe": None},
+        "rest": None,
+    }
+    assert serde.to_dict(Box[Inner](Inner(1, None)), skip_none=True) == {"value": {"innerValue": 1}}
+
+
+def test_toml_and_yaml_native_datetime() -> None:
+    # TOML and YAML parse unquoted dates and times into datetime objects.
+    @serde.serde
+    class Event:
+        day: datetime.date
+        at: datetime.datetime
+        time: datetime.time
+        until: Optional[datetime.date] = None
+        days: list[datetime.date] = serde.field(default_factory=list)
+
+    expected = Event(
+        datetime.date(2024, 1, 2),
+        datetime.datetime(2024, 1, 2, 3, 4, 5),
+        datetime.time(3, 4, 5),
+        datetime.date(2024, 1, 3),
+        [datetime.date(2024, 1, 4)],
+    )
+    toml = """
+day = 2024-01-02
+at = 2024-01-02T03:04:05
+time = 03:04:05
+until = 2024-01-03
+days = [2024-01-04]
+"""
+    assert serde.toml.from_toml(Event, toml) == expected
+
+    yaml = """
+day: 2024-01-02
+at: 2024-01-02 03:04:05
+time: "03:04:05"
+until: 2024-01-03
+days: [2024-01-04]
+"""
+    assert serde.yaml.from_yaml(Event, yaml) == expected

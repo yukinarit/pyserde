@@ -206,6 +206,8 @@ class Foo:
 
 Bar's c, d fields are deserialized as if they are defined in Foo. So you will get `{"a":10,"b":"foo","c":100.0,"d":true}` if you serialize `Foo` into JSON.
 
+If the flattened field is `Optional`, the dataclass is created when any of its keys is in the data. If none of them is, the field is `None` (or its default). Because the output is flat, a dataclass whose fields are all `None` can't be told apart from no dataclass, so it is read back as `None`.
+
 See [examples/flatten.py](https://github.com/yukinarit/pyserde/blob/main/examples/flatten.py) for complete example.
 
 ### Capture additional fields with dict

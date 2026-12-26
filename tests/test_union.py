@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 import uuid
 from dataclasses import dataclass
@@ -27,8 +28,11 @@ from serde import (
     InternalTagging,
     AdjacentTagging,
     Untagged,
+    disabled,
 )
 from serde.json import from_json, to_json
+
+from .common import format_toml, formats_except
 
 logging.basicConfig(level=logging.WARNING)
 logger.setLevel(logging.DEBUG)
@@ -592,6 +596,26 @@ def test_internal_tagging() -> None:
             pass
 
 
+def test_internal_tagging_with_deny_unknown_fields() -> None:
+    @serde(deny_unknown_fields=True)
+    class Bar:
+        v: int
+
+    @serde(deny_unknown_fields=True)
+    class Baz:
+        v: int
+
+    @serde(tagging=InternalTagging("type"))
+    class Outer:
+        a: Union[Bar, Baz]
+
+    obj = Outer(Bar(10))
+    data = {"a": {"v": 10, "type": "Bar"}}
+
+    assert to_dict(obj) == data
+    assert from_dict(Outer, data) == obj
+
+
 def test_adjacent_tagging() -> None:
     from serde import AdjacentTagging
 
@@ -814,6 +838,31 @@ def test_union_with_different_ordering() -> None:
     assert f == from_json(Foo, s)
 
 
+def test_union_directly_with_different_ordering() -> None:
+    @dataclass
+    class Foo:
+        v: int
+
+    @dataclass
+    class Bar:
+        w: str
+
+    bar = Bar("bar")
+    for union in (Union[Foo, Bar], Union[Bar, Foo]):
+        assert to_json(bar, cls=union) == '{"Bar":{"w":"bar"}}'
+        assert from_json(union, '{"Bar":{"w":"bar"}}') == bar
+
+    for typ in (list[Union[Foo, Bar]], list[Union[Bar, Foo]]):
+        assert from_json(typ, '[{"Bar":{"w":"bar"}}]') == [bar]
+
+
+def test_union_directly_with_same_named_classes() -> None:
+    IntFoo = dataclasses.make_dataclass("Foo", [("v", int)])
+    StrFoo = dataclasses.make_dataclass("Foo", [("v", str)])
+    assert from_json(Union[IntFoo, int], '{"Foo":{"v":1}}') == IntFoo(1)
+    assert type(from_json(Union[StrFoo, int], '{"Foo":{"v":"a"}}')) is StrFoo
+
+
 def test_union_internal_tagging_for_non_dataclass() -> None:
     @serde
     class Bar:
@@ -947,3 +996,298 @@ def test_union_none_first_argument_order():
     # None still round-trips, and the Optional class is unaffected.
     assert to_dict(NoneFirst(None)) == {"v": None}
     assert to_dict(HasOptional(7)) == {"v": 7}
+
+
+def test_union_plain_class_members() -> None:
+    # Union members that are plain classes (int, str, an Enum, a dataclass) are
+    # checked with isinstance. Others (list[int], Optional) still use is_instance.
+    # The order of the members must stay the same.
+    import enum
+
+    class Color(enum.Enum):
+        RED = "red"
+
+    @serde
+    class Point:
+        x: int
+
+    @serde
+    class Foo:
+        bool_first: list[Union[bool, int]]
+        int_first: list[Union[int, bool]]
+        mixed: list[Union[list[int], int, str]]
+        color: Union[Color, str]
+        point: Union[Point, int]
+        maybe: Optional[Union[int, str]]
+
+    f = Foo([True, 1], [True, 1], [[1, 2], 3, "s"], Color.RED, Point(1), None)
+    d = to_dict(f)
+    assert d == {
+        "bool_first": [True, 1],
+        "int_first": [True, 1],
+        "mixed": [[1, 2], 3, "s"],
+        "color": "red",
+        "point": {"Point": {"x": 1}},
+        "maybe": None,
+    }
+    # (The Point member is left out: to_tuple serializes a dataclass in a Union as
+    # a tagged dict, which is a separate issue.)
+    assert to_tuple(f)[:4] == ([True, 1], [True, 1], [[1, 2], 3, "s"], "red")
+    assert from_dict(Foo, d) == f
+    assert from_json(Foo, to_json(f)) == f
+
+    # A value of no member type is still an error. Set it after __init__, because
+    # beartype checks the arguments of __init__ (on newer Python versions, also the
+    # items of a list).
+    bad = Foo([True], [], [], Color.RED, Point(1), None)
+    bad.bool_first = [1.5]  # type: ignore[list-item]
+    with pytest.raises(SerdeError, match=r"Can not serialize 1\.5 of type float"):
+        to_dict(bad)
+
+    # The top-level path with a Union type.
+    import json
+
+    assert to_dict([1, "a"], c=list[Union[int, str]]) == [1, "a"]
+    assert json.loads(to_json(Point(2), cls=Union[Point, int])) == {"Point": {"x": 2}}
+
+
+def test_union_deserialize_plain_members() -> None:
+    # A primitive Union member that is used as is (int, str, bool, float) is checked
+    # with isinstance only. The order of the members, the other members and the
+    # error message must not change.
+    import enum
+
+    class Color(enum.Enum):
+        RED = "red"
+
+    @serde
+    class Point:
+        x: int
+
+    @serde
+    class Foo:
+        ids: list[Union[int, str]]
+        bool_first: Union[bool, int]
+        int_first: Union[int, bool]
+        number: Union[float, str]
+        color: Union[Color, str]
+        point: Union[Point, int]
+        maybe: Optional[Union[int, str]]
+
+    d = {
+        "ids": [1, "a", 2],
+        "bool_first": True,
+        "int_first": True,
+        "number": 1.5,
+        "color": "red",
+        "point": {"Point": {"x": 1}},
+        "maybe": None,
+    }
+    f = Foo([1, "a", 2], True, True, 1.5, Color.RED, Point(1), None)
+    assert from_dict(Foo, d) == f
+    assert from_json(Foo, to_json(f)) == f
+    assert from_tuple(Foo, to_tuple(Foo([1], 1, 1, "s", "blue", 2, "x"))) == Foo(
+        [1], 1, 1, "s", "blue", 2, "x"
+    )
+
+    # Top-level types.
+    assert from_json(list[Union[int, str]], '[1, "a"]') == [1, "a"]
+
+    # A value of no member type: the error lists every member, as before.
+    with pytest.raises(SerdeError) as e:
+        from_dict(Foo, {**d, "number": [1]})
+    assert str(e.value) == (
+        "Can not deserialize [1] of type list into Union[float, str].\n"
+        "Reasons:\n"
+        " Failed to deserialize into float: Not a type of float\n"
+        " Failed to deserialize into str: Not a type of str"
+    )
+
+
+def test_union_of_plain_types_serialize() -> None:
+    # A value of a Union of int, str, float, bool and None is used as is when its class
+    # is a member. Other values still go through the union function.
+    import enum
+    from collections import deque
+
+    class IntColor(enum.IntEnum):
+        RED = 1
+
+    @serde(type_check=disabled)
+    class Foo:
+        ids: list[Union[int, str]]
+        tags: set[Union[int, str]]
+        queue: deque[Union[int, str]]
+        nums: tuple[Union[int, float], ...]
+        settings: dict[str, Union[str, bool, int]]
+        value: Union[int, str]
+        maybe: Union[int, str, None]
+
+    f = Foo([1, "a"], {2, "b"}, deque([3, "c"]), (4, 1.5), {"x": True, "y": 5}, "v", None)
+    d = to_dict(f)
+    assert d == {
+        "ids": [1, "a"],
+        "tags": {2, "b"},
+        "queue": [3, "c"],
+        "nums": (4, 1.5),
+        "settings": {"x": True, "y": 5},
+        "value": "v",
+        "maybe": None,
+    }
+    # New containers, of the same types as before.
+    assert d["ids"] is not f.ids and d["settings"] is not f.settings
+    assert type(d["tags"]) is set and type(d["queue"]) is list
+    assert sorted(to_dict(f, convert_sets=True)["tags"], key=str) == [2, "b"]
+    assert to_tuple(f) == ([1, "a"], {2, "b"}, [3, "c"], (4, 1.5), {"x": True, "y": 5}, "v", None)
+
+    # A subclass of a member, such as bool for int or an IntEnum, goes through the union
+    # function, as before.
+    f = Foo([True, IntColor.RED], set(), deque(), (), {"x": IntColor.RED}, True, IntColor.RED)
+    d = to_dict(f)
+    assert d["ids"] == [True, IntColor.RED] and d["ids"][1] is IntColor.RED
+    assert d["settings"]["x"] is IntColor.RED
+    assert d["value"] is True and d["maybe"] is IntColor.RED
+
+    # A value of no member type is still an error, in a container and in a field.
+    for bad in (
+        Foo([1.5], set(), deque(), (), {}, 1, None),  # type: ignore[list-item]
+        Foo([], set(), deque(), (), {"x": 1.5}, 1, None),  # type: ignore[dict-item]
+        Foo([], set(), deque(), (), {}, 1.5, None),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(SerdeError, match=r"Can not serialize 1\.5 of type float"):
+            to_dict(bad)
+
+
+def test_union_of_plain_types_with_global_class_serializer() -> None:
+    # A global class serializer for a member type is still used.
+    from plum import dispatch
+
+    from serde import ClassSerializer, add_serializer
+    from serde.core import GLOBAL_CLASS_SERIALIZER
+
+    class IntSerializer(ClassSerializer):
+        @dispatch
+        def serialize(self, value: int) -> str:
+            return f"int:{value}"
+
+    snapshot = list(GLOBAL_CLASS_SERIALIZER)
+    add_serializer(IntSerializer())
+    try:
+
+        @serde
+        class Foo:
+            ids: list[Union[int, str]]
+            settings: dict[str, Union[int, str]]
+            value: Union[int, str]
+
+        assert to_dict(Foo([1, "a"], {"x": 2}, 3)) == {
+            "ids": ["int:1", "a"],
+            "settings": {"x": "int:2"},
+            "value": "int:3",
+        }
+    finally:
+        GLOBAL_CLASS_SERIALIZER[:] = snapshot
+
+
+def test_union_of_plain_types_deserialize() -> None:
+    # A value of a Union of int, str and bool is used as is when its class is a member.
+    # Other values still go through the union function.
+    import enum
+
+    class IntColor(enum.IntEnum):
+        RED = 1
+
+    @serde(type_check=disabled)
+    class Foo:
+        ids: list[Union[int, str]]
+        settings: dict[str, Union[str, bool, int]]
+        value: Union[int, str]
+
+    d = {"ids": [1, "a"], "settings": {"x": True, "y": 5}, "value": "v"}
+    assert from_dict(Foo, d) == Foo([1, "a"], {"x": True, "y": 5}, "v")
+    assert from_tuple(Foo, tuple(d.values())) == Foo([1, "a"], {"x": True, "y": 5}, "v")
+
+    # A subclass of a member goes through the union function, as before.
+    foo = from_dict(Foo, {"ids": [True, IntColor.RED], "settings": {}, "value": IntColor.RED})
+    assert foo.ids == [True, IntColor.RED] and foo.value is IntColor.RED
+
+    # A value of no member type is an error with the same message, in a container and
+    # in a field.
+    for bad in ({**d, "ids": [1.5]}, {**d, "value": 1.5}):
+        with pytest.raises(SerdeError) as e:
+            from_dict(Foo, bad)
+        assert str(e.value) == (
+            "Can not deserialize 1.5 of type float into Union[int, str].\n"
+            "Reasons:\n"
+            " Failed to deserialize into int: Not a type of int\n"
+            " Failed to deserialize into str: Not a type of str"
+        )
+
+
+def test_union_of_plain_types_deserialize_with_global_class_deserializer() -> None:
+    # A global class deserializer for a member type is still used.
+    from plum import dispatch
+
+    from serde import ClassDeserializer, add_deserializer
+    from serde.core import GLOBAL_CLASS_DESERIALIZER
+
+    class IntDeserializer(ClassDeserializer):
+        @dispatch
+        def deserialize(self, cls: type[int], value: Any) -> int:
+            return int(value) * 10
+
+    snapshot = list(GLOBAL_CLASS_DESERIALIZER)
+    add_deserializer(IntDeserializer())
+    try:
+
+        @serde(type_check=disabled)
+        class Foo:
+            ids: list[Union[int, str]]
+            value: Union[int, str]
+
+        assert from_dict(Foo, {"ids": [1, "a"], "value": 2}) == Foo([10, "a"], 20)
+    finally:
+        GLOBAL_CLASS_DESERIALIZER[:] = snapshot
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+def test_union_with_none_in_containers(se: Any, de: Any) -> None:
+    # None inside a container of a Union of plain types and None. The union code checks
+    # `NoneType` for these members, which a Union in a field doesn't need. TOML can't
+    # store None, so it is left out.
+    @serde
+    class Foo:
+        ids: list[Union[int, str, None]]
+        settings: dict[str, Union[int, str, None]]
+        pair: tuple[Union[int, None], ...]
+        maybe: Optional[list[Union[int, str, None]]] = None
+
+    f = Foo([1, None, "a"], {"x": None, "y": 2, "z": "s"}, (None, 3), [None])
+    assert de(Foo, se(f)) == f
+    assert de(Foo, se(Foo([None], {}, (), None))) == Foo([None], {}, (), None)
+
+    assert to_dict(f) == {
+        "ids": [1, None, "a"],
+        "settings": {"x": None, "y": 2, "z": "s"},
+        "pair": (None, 3),
+        "maybe": [None],
+    }
+    assert from_dict(list[Union[int, str, None]], [1, None, "a"]) == [1, None, "a"]
+
+
+def test_union_with_none_in_containers_wrong_value() -> None:
+    # type_check=disabled, so that the constructor accepts the wrong value and the
+    # error comes from to_dict.
+    @serde(type_check=disabled)
+    class Foo:
+        ids: list[Union[int, str, None]]
+
+    with pytest.raises(SerdeError, match=r"Can not serialize 1\.5 of type float"):
+        to_dict(Foo([None, 1.5]))  # type: ignore[list-item]
+
+    @serde
+    class Bar:
+        ids: list[Union[int, str, None]]
+
+    with pytest.raises(SerdeError, match=r"Can not deserialize 1\.5 of type float"):
+        from_dict(Bar, {"ids": [None, 1.5]})

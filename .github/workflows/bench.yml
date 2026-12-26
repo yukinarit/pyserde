@@ -1,0 +1,85 @@
+name: Benchmark
+
+# Runs the benchmark for the base branch and the PR on the same runner, and
+# posts a Markdown report to the PR. For PRs from forks this run has only read
+# access (also for Dependabot), so bench-comment.yml posts the report instead.
+
+on:
+  pull_request:
+    paths:
+      - "serde/**"
+      - "bench/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/bench.yml"
+      - ".github/scripts/bench-comment.js"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  bench:
+    name: Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the PR
+        uses: actions/checkout@v7
+        with:
+          path: head
+      - name: Check out the base branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: base
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        working-directory: head/bench
+        run: UV_FROZEN=1 uv sync
+      # Both runs use the PR's benchmark code. pyserde is pure Python, so
+      # PYTHONPATH makes "import serde" load the base branch's source.
+      - name: Run benchmark (base, pyserde only)
+        working-directory: head/bench
+        run: PYTHONPATH="$GITHUB_WORKSPACE/base" uv run --frozen python bench.py --runner pyserde --json "$RUNNER_TEMP/base.json" -o "$RUNNER_TEMP/charts"
+      - name: Run benchmark (PR, all libraries)
+        working-directory: head/bench
+        run: uv run --frozen python bench.py --full --json "$RUNNER_TEMP/head.json" -o "$RUNNER_TEMP/charts"
+      - name: Compare
+        working-directory: head/bench
+        env:
+          BASE_LABEL: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          uv run --frozen python compare.py "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" \
+            --base-label "\`$BASE_LABEL\` (${BASE_SHA:0:7})" > "$RUNNER_TEMP/result/comment.md"
+          echo "${{ github.event.number }}" > "$RUNNER_TEMP/result/pr_number"
+          cat "$RUNNER_TEMP/result/comment.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload result
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-result
+          path: ${{ runner.temp }}/result
+          retention-days: 7
+      - name: Post or update the comment
+        # Runs for forks and Dependabot have only read access: bench-comment.yml posts for them.
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const post = require(`${process.env.GITHUB_WORKSPACE}/head/.github/scripts/bench-comment.js`);
+            await post({
+              github, context, core,
+              dir: `${process.env.RUNNER_TEMP}/result`,
+              headSha: context.payload.pull_request.head.sha,
+            });

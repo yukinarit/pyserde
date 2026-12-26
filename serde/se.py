@@ -7,9 +7,11 @@ from __future__ import annotations
 import abc
 import copy
 import dataclasses
+import enum
 import functools
 import typing
 import itertools
+import re
 import jinja2
 from dataclasses import dataclass, is_dataclass
 from typing import Any, Generic, Literal, TypeVar
@@ -30,6 +32,7 @@ from .compat import (
     SerdeError,
     SerdeSkip,
     T,
+    get_dataclass_type,
     get_origin,
     is_any,
     is_bare_counter,
@@ -61,6 +64,9 @@ from .compat import (
     is_union,
     is_variable_tuple,
     is_pep695_type_alias,
+    get_pep695_type_alias_value,
+    is_new_type_container,
+    unwrap_type_alias,
     iter_types,
     iter_unions,
     type_args,
@@ -87,10 +93,12 @@ from .core import (
     strict,
     fields,
     is_instance,
+    is_plain_class,
     logger,
     raise_if_typeddict,
     union_func_name,
     GLOBAL_CLASS_SERIALIZER,
+    JSON_PASSTHROUGH_CHECKS,
 )
 
 # Lazy numpy imports to improve startup time
@@ -197,7 +205,7 @@ def _make_serialize(
 # The `serialize` function can call itself recursively when it needs to generate code for
 # unmarked dataclasses. To avoid infinite recursion, this array remembers types for which code is
 # currently being generated.
-GENERATION_STACK = []
+GENERATION_STACK: list[type[Any]] = []
 
 
 @dataclass_transform()
@@ -267,6 +275,15 @@ def serialize(
             )
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
+        scope.se_plain = (
+            rename_all is None
+            and serializer is None
+            and class_serializer is None
+            and not type_check.is_coerce()
+            and not serialize_class_var
+            and not transparent
+        )
+        JSON_PASSTHROUGH_CHECKS.clear()
 
         class_serializers: list[ClassSerializer] = list(
             itertools.chain(GLOBAL_CLASS_SERIALIZER, [class_serializer] if class_serializer else [])
@@ -281,6 +298,7 @@ def serialize(
         g["is_dataclass"] = is_dataclass
         g["typename"] = typename  # used in union functions
         g["is_instance"] = is_instance  # used in union functions
+        g["NoneType"] = type(None)  # used in unions of plain types
         g["to_obj"] = to_obj
         g["typing"] = typing
         g["Literal"] = Literal
@@ -298,7 +316,7 @@ def serialize(
             )
 
         # Collect types used in the generated code.
-        for typ in iter_types(cls):
+        for typ in iter_types(cls, skip_metadata_key="serde_serializer"):
             # When we encounter a dataclass not marked with serialize, then also generate serialize
             # functions for it.
             if is_dataclass_without_se(typ) and typ is not cls:
@@ -308,10 +326,15 @@ def serialize(
 
             if is_primitive(typ) and not is_enum(typ):
                 continue
-            g[typename(typ)] = typ
+            if is_generic(typ):
+                # Store the origin class (not the generic alias) so generated code referencing
+                # typename(typ) resolves to the class itself rather than a subscripted alias.
+                g[typename(typ)] = get_origin(typ)
+            else:
+                g[typename(typ)] = typ
 
         # render all union functions
-        for union in iter_unions(cls):
+        for union in iter_unions(cls, skip_metadata_key="serde_serializer"):
             union_args = list(type_args(union))
             union_key = union_func_name(UNION_SE_PREFIX, union_args)
             add_func(scope, union_key, render_union_func(cls, union_args, tagging), g)
@@ -378,6 +401,11 @@ def is_dataclass_without_se(cls: type[Any]) -> bool:
     scope: Scope | None = getattr(cls, SERDE_SCOPE)
     if not scope:
         return True
+    # A plain dataclass that subclasses a pyserde class inherits the parent's scope.
+    # The parent's generated code doesn't know the subclass fields, so the subclass
+    # needs its own code.
+    if scope.cls is not (cls if isinstance(cls, type) else type(cls)):
+        return True
     return TO_DICT not in scope.funcs
 
 
@@ -397,6 +425,33 @@ def find_global_class_serializer(typ: type[Any]) -> ClassSerializer | None:
     return None
 
 
+def _generated_func(o: Any, func_name: str) -> Callable[..., Any] | None:
+    """
+    The generated `func_name` function of `o` if `o` is an object of a pyserde class
+    and no global class serializer is registered for its class, else None. Calling it
+    gives the same result as the full path of `to_obj`, without its checks.
+    """
+    scope: Scope | None = getattr(o, SERDE_SCOPE, None)
+    if scope is None:
+        return None
+    if GLOBAL_CLASS_SERIALIZER and find_global_class_serializer(type(o)) is not None:
+        return None
+    return scope.funcs.get(func_name)
+
+
+def _serializable_to_obj(
+    o: Any, named: bool, reuse_instances: bool | None, convert_sets: bool | None, skip_none: bool
+) -> Any:
+    serde_scope: Scope = getattr(o, SERDE_SCOPE)
+    func_name = TO_DICT if named else TO_ITER
+    return serde_scope.funcs[func_name](
+        o,
+        reuse_instances=reuse_instances,
+        convert_sets=convert_sets,
+        skip_none=skip_none,
+    )
+
+
 def to_obj(
     o: Any,
     named: bool,
@@ -405,17 +460,14 @@ def to_obj(
     skip_none: bool = False,
     c: Any | None = None,
 ) -> Any:
-    def serializable_to_obj(object: Any) -> Any:
-        serde_scope: Scope = getattr(object, SERDE_SCOPE)
-        func_name = TO_DICT if named else TO_ITER
-        return serde_scope.funcs[func_name](
-            object,
-            reuse_instances=reuse_instances,
-            convert_sets=convert_sets,
-            skip_none=skip_none,
-        )
-
     try:
+        # Fast path for an object of a pyserde class: call its generated function
+        # directly. A type in `c` (e.g. a Union) takes the full path.
+        if c is None:
+            func = _generated_func(o, TO_DICT if named else TO_ITER)
+            if func is not None:
+                return func(o, reuse_instances, convert_sets, skip_none)
+
         thisfunc = functools.partial(
             to_obj,
             named=named,
@@ -427,7 +479,7 @@ def to_obj(
         # A PEP 695 type alias (``type T = Foo | Bar``) is a TypeAliasType, not
         # the aliased type itself, so unwrap it to recognize e.g. a union.
         if c is not None and is_pep695_type_alias(c):
-            c = c.__value__
+            c = get_pep695_type_alias_value(c)
 
         # If a class in the argument is a non-dataclass class e.g. Union[Foo, Bar],
         # pyserde generates a wrapper (de)serializable dataclass on the fly,
@@ -458,9 +510,9 @@ def to_obj(
             # is passed, because it is surprising for users
             # See https://github.com/yukinarit/pyserde/issues/480
             serialize(type(o), type_check=disabled)
-            return serializable_to_obj(o)
+            return _serializable_to_obj(o, named, reuse_instances, convert_sets, skip_none)
         elif is_serializable(o):
-            return serializable_to_obj(o)
+            return _serializable_to_obj(o, named, reuse_instances, convert_sets, skip_none)
         elif is_bearable(o, list):  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
             return [thisfunc(e) for e in o]
         elif is_bearable(o, tuple):  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
@@ -522,6 +574,14 @@ def to_tuple(
     >>> to_tuple(lst)
     [(10, 'foo', 100.0, True), (20, 'foo', 100.0, True)]
     """
+    if c is None:
+        # The fast path of to_obj, without the extra call.
+        func = _generated_func(o, TO_ITER)
+        if func is not None:
+            try:
+                return func(o, reuse_instances, convert_sets, skip_none)  # type: ignore[no-any-return]
+            except Exception as e:
+                raise SerdeError(e) from None
     return to_obj(  # type: ignore
         o,
         named=False,
@@ -581,6 +641,14 @@ def to_dict(
     >>> to_dict(lst)
     [{'i': 10, 's': 'foo', 'f': 100.0, 'b': True}, {'i': 20, 's': 'foo', 'f': 100.0, 'b': True}]
     """
+    if c is None:
+        # The fast path of to_obj, without the extra call.
+        func = _generated_func(o, TO_DICT)
+        if func is not None:
+            try:
+                return func(o, reuse_instances, convert_sets, skip_none)  # type: ignore[no-any-return]
+            except Exception as e:
+                raise SerdeError(e) from None
     return to_obj(  # type: ignore
         o,
         named=True,
@@ -663,9 +731,10 @@ def add_field_serializers_to_scope(
             g[f.serializer.name] = f.serializer
         if f.flatten:
             inner = f[0] if is_opt(f.type) else f
-            if is_dataclass(inner.type):
+            inner_cls = get_dataclass_type(inner.type)
+            if inner_cls is not None:
                 add_field_serializers_to_scope(
-                    sefields(inner.type, serialize_class_var), g, serialize_class_var
+                    sefields(inner_cls, serialize_class_var), g, serialize_class_var
                 )
 
 
@@ -678,12 +747,21 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
+  {% if literal_fields is not none -%}
+  if not skip_none:
+    return {
+    {% for key, f in literal_fields -%}
+      "{{key}}": {{rvalue(f)}},
+    {% endfor -%}
+    }
+
+  {% endif -%}
   res = {}
   {% for f in fields -%}
-  {% if not (f.skip or f.skip_serializing) -%}
+  {% if lvalue(f) and not (f.skip or f.skip_serializing) -%}
   subres = {{rvalue(f)}}
   {% if lvalue(f) == '__FLATTEN_DICT__' -%}
   # Merge flattened dict into result (declared fields take precedence)
@@ -693,6 +771,10 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
         res[__k] = __v
   {% elif f.skip_if -%}
   if not {{f.skip_if.name}}(subres):
+    {{lvalue(f)}} = subres
+  {% elif is_flatten_opt(f) -%}
+  # A flattened field that is None adds no keys, and missing keys deserialize to None
+  if {{f.varname}} is not None:
     {{lvalue(f)}} = subres
   {% else -%}
   if skip_none:
@@ -712,7 +794,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
   res = {{rvalue(field)}}
@@ -726,7 +808,7 @@ def {{func}}(obj, reuse_instances=None, convert_sets=None, skip_none=False):
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
   return (
@@ -743,7 +825,7 @@ def {{func}}(obj, reuse_instances=None, convert_sets=None, skip_none=False):
     reuse_instances = {{serde_scope.reuse_instances_default}}
   if convert_sets is None:
     convert_sets = {{serde_scope.convert_sets_default}}
-  if not is_dataclass(obj):
+  if obj.__class__ is not cls and not is_dataclass(obj):
     return copy.deepcopy(obj)
 
   res = {{rvalue(field)}}
@@ -756,7 +838,11 @@ def {{func}}(obj, reuse_instances, convert_sets, skip_none=False):
   union_args = serde_scope.union_se_args['{{func}}']
 
   {% for t in union_args %}
+  {% if is_plain_class(t) -%}
+  if isinstance(obj, union_args[{{loop.index0}}]):
+  {%- else -%}
   if is_instance(obj, union_args[{{loop.index0}}]):
+  {%- endif %}
     {% if tagging.is_external() and is_taggable(t) %}
     return {"{{typename(t)}}": {{rvalue(arg(t))}}}
 
@@ -852,14 +938,50 @@ def render_to_dict(
             rvalue=renderer.render,
         )
     else:
+        fields = list(sefields(cls, serialize_class_var))
         return jinja2_env.get_template("dict").render(
             func=TO_DICT,
             serde_scope=serde_scope,
-            fields=sefields(cls, serialize_class_var),
+            fields=fields,
+            literal_fields=_literal_fields(fields, lrenderer, case),
             type_check=type_check,
             lvalue=lrenderer.render,
             rvalue=renderer.render,
+            is_flatten_opt=_is_flatten_opt,
         )
+
+
+def _literal_fields(
+    fields: Iterable[SeField[Any]], lrenderer: LRenderer, case: str | None
+) -> list[tuple[str, SeField[Any]]] | None:
+    """
+    The (key, field) pairs to build the dict as one literal when `skip_none` is False,
+    or None if a field needs more than `res["key"] = value`: `flatten` or `skip_if`.
+    """
+    pairs = []
+    for f in fields:
+        if f.skip or f.skip_serializing:
+            continue
+        key = f.conv_name(case)
+        if f.skip_if or _is_flatten_opt(f) or lrenderer.render(f) != f'res["{key}"]':
+            return None
+        pairs.append((key, f))
+    return pairs
+
+
+def _is_flatten_opt(arg: SeField[Any]) -> bool:
+    """
+    Test if the field is a flattened Optional[dataclass] of the class being serialized.
+    """
+    return (
+        # The parent of a field of the class itself is "obj", which has no parent
+        arg.parent is not None
+        and getattr(arg.parent, "parent", None) is None
+        and bool(arg.flatten)
+        and is_opt(arg.type)
+        and not is_bare_opt(arg.type)
+        and get_dataclass_type(arg[0].type) is not None
+    )
 
 
 def render_union_func(
@@ -877,6 +999,7 @@ def render_union_func(
         union_name=union_name,
         tagging=tagging,
         is_taggable=Tagging.is_taggable,
+        is_plain_class=is_plain_class,
         arg=lambda x: SeField(x, "obj"),
         rvalue=renderer.render,
         typename=typename,
@@ -896,15 +1019,16 @@ class LRenderer:
         """
         Render lvalue
         """
-        if is_dataclass(arg.type) and arg.flatten:
-            return self.flatten(arg)
-        elif is_opt(arg.type) and arg.flatten:
-            inner = arg[0]
-            if is_dataclass(inner.type):
-                return self.flatten(inner)
-        elif is_flatten_dict(arg.type) and arg.flatten:
-            # Special marker for flatten dict - handled by template
-            return "__FLATTEN_DICT__"
+        if arg.flatten:
+            if get_dataclass_type(arg.type) is not None:
+                return self.flatten(arg)
+            elif is_opt(arg.type):
+                inner = arg[0]
+                if get_dataclass_type(inner.type) is not None:
+                    return self.flatten(inner)
+            elif is_flatten_dict(arg.type):
+                # Special marker for flatten dict - handled by template
+                return "__FLATTEN_DICT__"
 
         return f'res["{arg.conv_name(self.case)}"]'
 
@@ -912,10 +1036,14 @@ class LRenderer:
         """
         Render field with flatten attribute.
         """
+        cls = get_dataclass_type(arg.type)
+        assert cls is not None
         flattened = []
-        for f in sefields(arg.type, self.serialize_class_var):
-            flattened.append(self.render(f))
-        return ", ".join(flattened)
+        for f in sefields(cls, self.serialize_class_var):
+            # `Renderer.dataclass` leaves out the value of a skipped field too.
+            if not f.skip:
+                flattened.append(self.render(f))
+        return ", ".join(filter(None, flattened))
 
 
 @dataclass
@@ -938,6 +1066,12 @@ class Renderer:
         """
         Render rvalue
         """
+        if typing.get_origin(arg.type) is typing.Annotated:
+            return self.render(dataclasses.replace(arg, type=typing.get_args(arg.type)[0]))
+
+        return self._render_unwrapped(arg)
+
+    def _render_unwrapped(self, arg: SeField[Any]) -> str:
         implemented_methods: dict[type[Any], int] = {}
         class_serializers: Iterable[ClassSerializer] = itertools.chain(
             GLOBAL_CLASS_SERIALIZER, [self.class_serializer] if self.class_serializer else []
@@ -953,6 +1087,8 @@ class Renderer:
             res = self.custom_field_serializer(arg)
         elif is_dataclass(arg.type):
             res = self.dataclass(arg)
+        elif self.func == TO_DICT and _is_flatten_opt(arg):
+            res = f"({self.opt(arg)}) if {arg.varname} is not None else None"
         elif is_opt(arg.type):
             res = self.opt(arg)
         elif is_list(arg.type):
@@ -972,22 +1108,8 @@ class Renderer:
             res = self.tuple(arg)
         elif is_enum(arg.type):
             res = self.enum(arg)
-        elif _is_numpy_datetime(arg.type):
-            from .numpy import serialize_numpy_datetime
-
-            res = serialize_numpy_datetime(arg)
-        elif _is_numpy_scalar(arg.type):
-            from .numpy import serialize_numpy_scalar
-
-            res = serialize_numpy_scalar(arg)
-        elif _is_numpy_array(arg.type):
-            from .numpy import serialize_numpy_array
-
-            res = serialize_numpy_array(arg)
-        elif _is_numpy_jaxtyping(arg.type):
-            from .numpy import serialize_numpy_array
-
-            res = serialize_numpy_array(arg)
+        elif (numpy_res := self.numpy(arg)) is not None:
+            res = numpy_res
         elif is_primitive(arg.type):
             res = self.primitive(arg)
         elif is_union(arg.type):
@@ -1003,15 +1125,14 @@ class Renderer:
         elif is_generic(arg.type):
             origin = get_origin(arg.type)
             assert origin
-            arg.type = origin
-            res = self.render(arg)
+            return self.render(dataclasses.replace(arg, type=origin))
         elif is_literal(arg.type):
             res = self.literal(arg)
         elif is_class_var(arg.type):
             arg.type = type_args(arg.type)[0]
             res = self.render(arg)
-        elif is_pep695_type_alias(arg.type):
-            res = self.render(dataclasses.replace(arg, type=arg.type.__value__))
+        elif is_pep695_type_alias(arg.type) or is_new_type_container(arg.type):
+            res = self.render(dataclasses.replace(arg, type=unwrap_type_alias(arg.type)))
         else:
             raise SerdeError(f"Unsupported type: {typename(arg.type)}")
 
@@ -1025,6 +1146,26 @@ class Renderer:
             )
         else:
             return res
+
+    def numpy(self, arg: SeField[Any]) -> str | None:
+        """
+        Render rvalue for the numpy types, or None if the type is not one of them.
+
+        Grouped into one method so that `render` stays within the complexity budget.
+        """
+        if _is_numpy_datetime(arg.type):
+            from .numpy import serialize_numpy_datetime
+
+            return serialize_numpy_datetime(arg)
+        elif _is_numpy_scalar(arg.type):
+            from .numpy import serialize_numpy_scalar
+
+            return serialize_numpy_scalar(arg)
+        elif _is_numpy_array(arg.type) or _is_numpy_jaxtyping(arg.type):
+            from .numpy import serialize_numpy_array
+
+            return serialize_numpy_array(arg)
+        return None
 
     def custom_field_serializer(self, arg: SeField[Any]) -> str:
         """
@@ -1041,8 +1182,11 @@ class Renderer:
             flattened = []
             for f in sefields(arg.type, self.serialize_class_var):
                 f.parent = arg
-                flattened.append(self.render(f))
-            return ", ".join(flattened)
+                if not f.skip:
+                    flattened.append(self.render(f))
+            # from_iter reads one item for a dataclass that has no fields left.
+            empty = "()" if self.func == TO_ITER else ""
+            return ", ".join(filter(None, flattened)) or empty
         else:
             return (
                 f"{arg.varname}.{SERDE_SCOPE}.funcs['{self.func}']({arg.varname}, "
@@ -1073,7 +1217,12 @@ class Renderer:
         else:
             earg = arg[0]
             earg.name = "v"
-            return f"[{self.render(earg)} for v in {arg.varname}]"
+            rvalue = self.render(earg)
+            if rvalue == "v":
+                # The elements are used as is: copy the list in C, not in a Python loop.
+                return f"list({arg.varname})"
+            comp = f"[{rvalue} for v in {arg.varname}]"
+            return self._copy_plain_union(earg, rvalue, arg.varname, f"list({arg.varname})", comp)
 
     def set(self, arg: SeField[Any]) -> str:
         """
@@ -1084,10 +1233,15 @@ class Renderer:
         else:
             earg = arg[0]
             earg.name = "v"
-            return (
-                f"[{self.render(earg)} for v in {arg.varname}] "
-                f"if convert_sets else set({self.render(earg)} for v in {arg.varname})"
+            rvalue = self.render(earg)
+            if rvalue == "v":
+                return f"list({arg.varname}) if convert_sets else set({arg.varname})"
+            comp = (
+                f"[{rvalue} for v in {arg.varname}] "
+                f"if convert_sets else set({rvalue} for v in {arg.varname})"
             )
+            copy = f"(list({arg.varname}) if convert_sets else set({arg.varname}))"
+            return self._copy_plain_union(earg, rvalue, arg.varname, copy, f"({comp})")
 
     def deque(self, arg: SeField[Any]) -> str:
         """
@@ -1098,7 +1252,11 @@ class Renderer:
         else:
             earg = arg[0]
             earg.name = "v"
-            return f"[{self.render(earg)} for v in {arg.varname}]"
+            rvalue = self.render(earg)
+            if rvalue == "v":
+                return f"list({arg.varname})"
+            comp = f"[{rvalue} for v in {arg.varname}]"
+            return self._copy_plain_union(earg, rvalue, arg.varname, f"list({arg.varname})", comp)
 
     def counter(self, arg: SeField[Any]) -> str:
         """
@@ -1109,7 +1267,10 @@ class Renderer:
         else:
             karg = arg[0]
             karg.name = "k"
-            return f"{{{self.render(karg)}: v for k, v in {arg.varname}.items()}}"
+            krvalue = self.render(karg)
+            if krvalue == "k":
+                return f"dict({arg.varname})"
+            return f"{{{krvalue}: v for k, v in {arg.varname}.items()}}"
 
     def tuple(self, arg: SeField[Any]) -> str:
         """
@@ -1120,7 +1281,11 @@ class Renderer:
         elif is_variable_tuple(arg.type):
             earg = arg[0]
             earg.name = "v"
-            return f"tuple({self.render(earg)} for v in {arg.varname})"
+            rvalue = self.render(earg)
+            if rvalue == "v":
+                return f"tuple({arg.varname})"
+            comp = f"tuple({rvalue} for v in {arg.varname})"
+            return self._copy_plain_union(earg, rvalue, arg.varname, f"tuple({arg.varname})", comp)
         else:
             rvalues = []
             for i, _ in enumerate(type_args(arg.type)):
@@ -1140,7 +1305,16 @@ class Renderer:
             karg.name = "k"
             varg = arg[1]
             varg.name = "v"
-            return f"{{{self.render(karg)}: {self.render(varg)} for k, v in {arg.varname}.items()}}"
+            krvalue = self.render(karg)
+            vrvalue = self.render(varg)
+            comp = f"{{{krvalue}: {vrvalue} for k, v in {arg.varname}.items()}}"
+            if krvalue != "k":
+                return comp
+            if vrvalue == "v":
+                return f"dict({arg.varname})"
+            return self._copy_plain_union(
+                varg, vrvalue, f"{arg.varname}.values()", f"dict({arg.varname})", comp
+            )
 
     def typeddict(self, arg: SeField[Any]) -> str:
         """
@@ -1189,7 +1363,16 @@ class Renderer:
             self.typeddict_stack.pop()
 
     def enum(self, arg: SeField[Any]) -> str:
-        return f"enum_value({typename(arg.type)}, {arg.varname})"
+        name = typename(arg.type)
+        var = arg.varname
+        call = f"enum_value({name}, {var})"
+        # isinstance, not is_enum: is_enum is cached, and the cache finds an IntEnum
+        # member equal to an int that was checked before.
+        members = typing.cast(type[enum.Enum], arg.type)
+        if not _SIMPLE_VAR.fullmatch(var) or any(isinstance(m.value, enum.Enum) for m in members):
+            return call
+        # enum_value returns the value of a member of this class: skip the call.
+        return f"({var}.value if {var}.__class__ is {name} else {call})"
 
     def primitive(self, arg: SeField[Any]) -> str:
         """
@@ -1209,23 +1392,75 @@ class Renderer:
 
     def union_func(self, arg: SeField[Any]) -> str:
         func_name = union_func_name(UNION_SE_PREFIX, list(type_args(arg.type)))
-        return (
-            f"serde_scope.funcs['{func_name}']({arg.varname}, "
-            "reuse_instances, convert_sets, skip_none)"
-        )
+        # The union function is defined in the same globals, so call it by name
+        # instead of looking it up in serde_scope.funcs for every value.
+        call = f"{func_name}({arg.varname}, reuse_instances, convert_sets, skip_none)"
+        types = _plain_union_types(arg.type)
+        if types is None:
+            return call
+        # The union function returns a value of one of these classes as is: skip the call.
+        var = arg.varname
+        return f"({var} if {var}.__class__ in ({', '.join(types)},) else {call})"
+
+    def _copy_plain_union(
+        self, earg: SeField[Any], rvalue: str, values: str, copy: str, comp: str
+    ) -> str:
+        """
+        Render `copy` if the values of a container are a union of plain types, and each
+        value is of one of these classes: the values are then used as is. Otherwise
+        render `comp`.
+        """
+        if not is_union(earg.type):
+            return comp
+        types = _plain_union_types(earg.type)
+        if types is None or rvalue != self.union_func(earg):
+            # A custom serializer, or a legacy class serializer, is used for the values.
+            return comp
+        # map(type, ...) checks the classes of all values in C.
+        return f"{copy} if {{{', '.join(types)}}}.issuperset(map(type, {values})) else {comp}"
 
     def literal(self, arg: SeField[Any]) -> str:
         return f"{arg.varname}"
+
+
+# A value in the generated code that can be read more than once: a name such as `v`,
+# an attribute such as `obj.a`, or an item such as `obj.a[0]`.
+_SIMPLE_VAR = re.compile(r'[A-Za-z_]\w*(\.\w+|\[\d+\]|\["[^"\\]*"\])*')
+
+_PLAIN_TYPES = {int: "int", str: "str", float: "float", bool: "bool", type(None): "NoneType"}
+
+
+def _plain_union_types(typ: Any) -> list[str] | None:
+    """
+    The names of the member classes of the union `typ`, if every member is a plain type
+    that the union function returns as is: `int`, `str`, `float`, `bool` or `None`.
+    """
+    args = type_args(typ)
+    if not args or is_opt(typ):
+        return None
+    try:
+        if not all(a in _PLAIN_TYPES for a in args):
+            return None
+    except TypeError:  # an unhashable type argument
+        return None
+    renderer = Renderer(TO_DICT, suppress_coerce=True)
+    for a in args:
+        if a is not type(None) and renderer.render(SeField(a, "obj")) != "obj":
+            # A global class serializer is used for this type.
+            return None
+    return [_PLAIN_TYPES[a] for a in args]
 
 
 def enum_value(cls: Any, e: Any) -> Any:
     """
     Helper function to get value from enum or enum compatible value.
     """
-    if is_enum(e):
+    # isinstance, not is_enum: is_enum is cached, and the cache can return the result of
+    # an earlier call with an equal value, e.g. 200.0 for an IntEnum member of value 200.
+    if isinstance(e, enum.Enum):
         v = e.value
         # Recursively get value of Nested enum.
-        if is_enum(v):
+        if isinstance(v, enum.Enum):
             return enum_value(v.__class__, v)
         else:
             return v

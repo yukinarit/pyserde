@@ -1,3 +1,6 @@
+import datetime
+from typing import Union
+
 from serde import serde
 from serde.toml import to_toml, from_toml
 import pytest
@@ -55,3 +58,12 @@ def test_skip_none_container_not_supported_yet() -> None:
     f = Foo(10, [100, None])
     with pytest.raises(TypeError):
         to_toml(f)
+
+
+def test_native_date_in_union() -> None:
+    @serde
+    class Foo:
+        v: Union[datetime.date, str]
+
+    assert from_toml(Foo, "v = 2024-01-02") == Foo(datetime.date(2024, 1, 2))
+    assert from_toml(Foo, 'v = "hello"') == Foo("hello")

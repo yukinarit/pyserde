@@ -421,3 +421,140 @@ def test_custom_coercer_wraps_serialization_rejection() -> None:
         match=r"failed to coerce the field Config\.count.*expected an integer",
     ):
         serde.to_dict(Config(3.9999))  # type: ignore[arg-type]
+
+
+def test_strict_inline_init_check() -> None:
+    # With type_check=strict, from_dict and from_tuple check the types of a class with
+    # plain fields inline and build the object with the __init__ that beartype wraps.
+    # The result, and the error for a wrong type, must be the same as with cls().
+    import enum
+    from typing import Optional
+
+    from serde.core import SERDE_SCOPE
+
+    class Color(enum.Enum):
+        RED = "red"
+
+    @serde.serde
+    class Inner:
+        x: int
+
+    @serde.serde
+    class Foo:
+        i: int
+        s: str
+        f: float
+        b: bool
+        color: Color
+        inner: Inner
+        maybe: Optional[int]
+        maybe_inner: Optional[Inner] = None
+
+    good = {
+        "i": 1,
+        "s": "a",
+        "f": 1.5,
+        "b": True,
+        "color": "red",
+        "inner": {"x": 1},
+        "maybe": None,
+    }
+    foo = Foo(1, "a", 1.5, True, Color.RED, Inner(1), None)
+    assert serde.from_dict(Foo, good) == foo
+    assert serde.from_tuple(Foo, serde.to_tuple(foo)) == foo
+    assert serde.from_dict(Foo, {**good, "i": True}).i is True  # bool is an int
+    assert serde.from_dict(Foo, {**good, "maybe": 3, "maybe_inner": {"x": 2}}).maybe_inner == Inner(
+        2
+    )
+    assert "serde_raw_init" in getattr(Foo, SERDE_SCOPE).funcs["from_dict"].__globals__
+
+    # A wrong type gives the error of beartype, as with cls().
+    for key, value in [("i", "x"), ("s", 1), ("f", 1), ("b", 1), ("maybe", "x")]:
+        with pytest.raises(serde.SerdeError) as direct:
+            Foo(**{**good, "color": Color.RED, "inner": Inner(1), key: value})
+        with pytest.raises(serde.SerdeError) as de:
+            serde.from_dict(Foo, {**good, key: value})
+        assert str(de.value) == str(direct.value)
+
+    # From JSON, an int for a float field is converted first, as before.
+    assert serde.json.from_json(Foo, serde.json.to_json(foo).replace("1.5", "2")).f == 2.0
+
+
+def test_strict_inline_init_check_keeps_init_behavior() -> None:
+    from dataclasses import field as dc_field
+
+    from serde.core import SERDE_SCOPE
+
+    calls = []
+
+    @serde.serde
+    @dataclass(frozen=True)
+    class Frozen:
+        a: int
+        b: str = dc_field(kw_only=True, default="b")
+
+        def __post_init__(self) -> None:
+            calls.append(self.a)
+            if self.a < 0:
+                raise ValueError("negative")
+
+    assert "serde_raw_init" in getattr(Frozen, SERDE_SCOPE).funcs["from_dict"].__globals__
+    assert serde.from_dict(Frozen, {"a": 1, "b": "c"}) == Frozen(1, b="c")
+    assert calls[-1] == 1  # __post_init__ runs
+    with pytest.raises(ValueError, match="negative"):
+        serde.from_dict(Frozen, {"a": -1})
+
+    # A subclass with its own __init__ is built with cls(), and checked by its __init__.
+    class Sub(Frozen):
+        def __init__(self, a: int, b: str = "b") -> None:
+            super().__init__(a * 10, b=b)
+
+    assert serde.from_dict(Sub, {"a": 1}).a == 10
+
+    # A subclass with its own __new__ is built with cls(), which calls it.
+    class WithNew(Frozen):
+        def __new__(cls, *args: Any, **kwargs: Any) -> "WithNew":
+            calls.append("new")
+            return super().__new__(cls)
+
+    assert type(serde.from_dict(WithNew, {"a": 2})) is WithNew
+    assert calls[-2:] == ["new", 2]
+
+    # An __init__ replaced after the class is decorated is called.
+    @serde.serde
+    class Patched:
+        a: int
+
+    original = Patched.__init__
+
+    def patched_init(self: Any, a: int) -> None:
+        original(self, a + 100)
+
+    Patched.__init__ = patched_init  # type: ignore[method-assign]
+    assert serde.from_dict(Patched, {"a": 1}).a == 101
+
+
+def test_strict_inline_init_check_not_used() -> None:
+    # The inline check is used only when beartype checks every field with isinstance.
+    from serde.core import SERDE_SCOPE
+
+    @serde.serde
+    class WithList:
+        a: int
+        items: list[int]
+
+    @serde.serde(type_check=serde.disabled)
+    class Disabled:
+        a: int
+
+    @serde.serde(type_check=serde.coerce)
+    class Coerce:
+        a: int
+
+    for cls in (WithList, Disabled, Coerce):
+        assert "serde_raw_init" not in getattr(cls, SERDE_SCOPE).funcs["from_dict"].__globals__
+
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(WithList, {"a": "x", "items": [1]})
+    assert serde.from_dict(Disabled, {"a": "x"}).a == "x"
+    assert serde.from_dict(Coerce, {"a": "1"}).a == 1

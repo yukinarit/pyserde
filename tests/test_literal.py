@@ -9,11 +9,9 @@ import serde
 
 from .common import (
     all_formats,
-    format_dict,
-    format_json,
-    format_msgpack,
-    format_tuple,
-    format_yaml,
+    format_pickle,
+    format_toml,
+    formats_except,
     opt_case,
     opt_case_ids,
 )
@@ -155,9 +153,7 @@ def test_tuple(se: Any, de: Any, opt: Any) -> None:
         assert p == de(LitNestedPrituple, se(p))
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_tuple + format_json + format_msgpack + format_yaml)
-)
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
 def test_list_literals(se: Any, de: Any) -> None:
     p = [PRI, PRI]
     assert p == de(listLiterals, se(p))
@@ -166,9 +162,7 @@ def test_list_literals(se: Any, de: Any) -> None:
     assert p == de(listLiterals, se(p))
 
 
-@pytest.mark.parametrize(
-    "se,de", (format_dict + format_tuple + format_json + format_msgpack + format_yaml)
-)
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
 def test_dict_literals(se: Any, de: Any) -> None:
     p = {"1": PRI, "2": PRI}
     assert p == de(DictLiterals, se(p))
@@ -209,3 +203,47 @@ def test_skip_literal_enum_field() -> None:
     value = Foo("test")
     assert {"name": "test"} == serde.to_dict(value)
     assert value == serde.from_dict(Foo, {"name": "test"})
+
+
+def test_literal_inline_check() -> None:
+    # A Literal of str, int, bool or None values is checked inline in the generated
+    # code. The result and the error must be the same as from the literal function.
+    import serde
+    from serde import SerdeError, from_dict, from_tuple
+
+    @serde.serde(type_check=serde.disabled)
+    class Foo:
+        level: Literal["debug", "info"]
+        code: Literal[200, 404]
+        levels: list[Literal["debug", "info"]]
+        by_name: dict[str, Literal["debug", "info"]]
+        mode: Literal["r+", "w+"]
+
+    d = {
+        "level": "info",
+        "code": 404,
+        "levels": ["debug", "info"],
+        "by_name": {"a": "debug"},
+        "mode": "r+",
+    }
+    foo = Foo("info", 404, ["debug", "info"], {"a": "debug"}, "r+")
+    assert from_dict(Foo, d) == foo
+    assert from_tuple(Foo, tuple(d.values())) == foo
+    # `in` compares with ==, so True is 1 and 1.0 is 1, as before.
+    assert from_dict(Foo, {**d, "code": 404.0}).code == 404.0
+
+    for key, value, message in [
+        ("level", "warn", "Can not deserialize 'warn' as Literal['debug', 'info']."),
+        ("code", 500, "Can not deserialize 500 as Literal[200, 404]."),
+        ("levels", ["x"], "Can not deserialize 'x' as Literal['debug', 'info']."),
+        ("by_name", {"a": "x"}, "Can not deserialize 'x' as Literal['debug', 'info']."),
+        ("mode", "a", "Can not deserialize 'a' as Literal['r+', 'w+']."),
+        (
+            "level",
+            ["unhashable"],
+            "Can not deserialize ['unhashable'] as Literal['debug', 'info'].",
+        ),
+    ]:
+        with pytest.raises(SerdeError) as e:
+            from_dict(Foo, {**d, key: value})
+        assert str(e.value) == message

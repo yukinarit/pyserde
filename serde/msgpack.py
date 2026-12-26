@@ -6,6 +6,7 @@ Serialize and Deserialize in MsgPack format. This module depends on
 from typing import Any, overload
 
 import msgpack
+from typing_extensions import TypeForm
 
 from .compat import T
 from .compat import SerdeError
@@ -50,6 +51,7 @@ def to_msgpack(
     ext_dict: dict[type[Any], int] | None = None,
     reuse_instances: bool = False,
     convert_sets: bool = True,
+    skip_none: bool = False,
     **opts: Any,
 ) -> bytes:
     """
@@ -64,7 +66,8 @@ def to_msgpack(
     serialized into MsgPack. `named=False` will produces compact binary.
 
     * `skip_none`: When set to True, any field in the class with a None value is excluded from the
-    serialized output. Defaults to False.
+    serialized output. Defaults to False. It only applies when `named` is True, since a tuple
+    has no field names to leave out.
 
     If you want to use the other msgpack package, you can subclass `MsgPackSerializer` and
     implement your own logic.
@@ -76,7 +79,12 @@ def to_msgpack(
         if ext_type_code is None:
             raise SerdeError(f"Could not find type code for {obj_type.__name__} in ext_dict")
 
-    kwargs: Any = {"c": cls, "reuse_instances": reuse_instances, "convert_sets": convert_sets}
+    kwargs: Any = {
+        "c": cls,
+        "reuse_instances": reuse_instances,
+        "convert_sets": convert_sets,
+        "skip_none": skip_none,
+    }
     dict_or_tuple = to_dict(obj, **kwargs) if named else to_tuple(obj, **kwargs)
     return se.serialize(
         dict_or_tuple,
@@ -92,10 +100,25 @@ def from_msgpack(
     de: type[Deserializer[bytes]] = MsgPackDeserializer,
     named: bool = True,
     ext_dict: dict[int, type[Any]] | None = None,
+    skip_none: bool = False,
     **opts: Any,
 ) -> T: ...
 
 
+# For Union, Optional, list[Foo] and other type expressions (PEP 747).
+@overload
+def from_msgpack(
+    c: TypeForm[T],
+    s: bytes,
+    de: type[Deserializer[bytes]] = MsgPackDeserializer,
+    named: bool = True,
+    ext_dict: dict[int, type[Any]] | None = None,
+    skip_none: bool = False,
+    **opts: Any,
+) -> T: ...
+
+
+# For tagging instances such as Untagged, InternalTagging and AdjacentTagging.
 @overload
 def from_msgpack(
     c: Any,
@@ -103,6 +126,7 @@ def from_msgpack(
     de: type[Deserializer[bytes]] = MsgPackDeserializer,
     named: bool = True,
     ext_dict: dict[int, type[Any]] | None = None,
+    skip_none: bool = False,
     **opts: Any,
 ) -> Any: ...
 

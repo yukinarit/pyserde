@@ -1,90 +1,38 @@
+"""
+attrs: `attr.asdict` / `astuple`, and `json` for JSON.
+"""
+
 import json
 from functools import partial
-from typing import Any, Union
+from types import SimpleNamespace
+from typing import Any
 
 import attr
 import data
-from runner import Runner, Size
+import models
+from runner import Runner
 
 
-@attr.s(auto_attribs=True)
-class Small:
-    i: int
-    s: str
-    f: float
-    b: bool
+def define(shape: str | None = None) -> SimpleNamespace:
+    return models.define(attr.s(auto_attribs=True), shape=shape)
 
 
-@attr.s(auto_attribs=True)
-class Medium:
-    inner: list[Small] = attr.Factory(list)
+ns = define()
 
 
-@attr.s(auto_attribs=True)
-class Large:
-    customer_id: int
-    name: str
-    email: str
-    preferences: dict[str, Union[str, bool, int]] = attr.Factory(dict)
-    items_list: list[str] = attr.Factory(list)
-    nested_data: dict[str, list[int]] = attr.Factory(dict)
-    loyalty_points: int = 0
-    created_at: str = ""
-
-
-SMALL = Small(**data.args_sm)
-
-MEDIUM = Medium([Small(**d) for d in data.args_md])
-
-
-# Create Large instance
-def create_large_instance() -> Large:
-    return Large(
-        customer_id=12345,
-        name="John Smith",
-        email="john@example.com",
-        preferences={
-            "theme": "dark",
-            "notifications": True,
-            "language": "en",
-            "max_budget": 5000,
-            "auto_renew": False,
-            "privacy_level": 3,
-        },
-        items_list=["laptop", "mouse", "keyboard", "monitor", "speakers"] * 20,  # 100 items
-        nested_data={
-            "category_1": list(range(50)),
-            "category_2": list(range(50, 100)),
-            "category_3": list(range(100, 150)),
-            "category_4": list(range(150, 200)),
-            "category_5": list(range(200, 250)),
-        },
-        loyalty_points=1250,
-        created_at="2024-01-15T10:30:00Z",
+def new(shape: str) -> Runner:
+    # New objects for each case: a case must not depend on what an earlier case
+    # did with its objects.
+    obj = data.build(shape, ns)
+    return Runner(
+        "attrs",
+        partial(se, obj),
+        None,
+        partial(attr.astuple, obj),
+        partial(attr.asdict, obj),
+        codegen=partial(define, shape),
     )
 
 
-LARGE = create_large_instance()
-
-
-def new(size: Size) -> Runner:
-    name = "attrs"
-    if size == Size.Small:
-        unp = SMALL
-    elif size == Size.Medium:
-        unp = MEDIUM  # type: ignore[assignment]
-    elif size == Size.Large:
-        unp = LARGE  # type: ignore[assignment]
-    return Runner(name, unp, partial(se, unp), None, partial(astuple, unp), partial(asdict, unp))
-
-
-def se(obj: Union[Small, Medium, Large]) -> str:
-    return json.dumps(attr.asdict(obj))
-
-
-def astuple(obj: Union[Small, Medium, Large]) -> tuple[Any, ...]:
-    return attr.astuple(obj)
-
-
-def asdict(obj: Union[Small, Medium, Large]) -> dict[str, Any]:
-    return attr.asdict(obj)
+def se(obj: Any) -> str:
+    return json.dumps(attr.asdict(obj), default=data.json_default)
