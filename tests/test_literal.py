@@ -1,7 +1,7 @@
 import enum
 import logging
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Optional, Union
 
 import pytest
 
@@ -21,16 +21,30 @@ log = logging.getLogger("test")
 serde.init(True)
 
 
-def test_literal_with_apostrophe() -> None:
+@pytest.mark.parametrize("se,de", all_formats)
+def test_quoted_literals(se: Any, de: Any) -> None:
     @serde.serde
     class Choice:
         answer: Literal["don't know", "yes"]
+        comment: Optional[Literal["don't know", "yes"]] = None
+        greeting: Optional[Literal['say "hi"', "ok"]] = None
 
-    choice = Choice("don't know")
-    assert serde.from_dict(Choice, serde.to_dict(choice)) == choice
-    assert serde.from_tuple(Choice, serde.to_tuple(choice)) == choice
+    for choice in (Choice("don't know", "don't know", 'say "hi"'), Choice("yes")):
+        assert de(Choice, se(choice)) == choice
     with pytest.raises(serde.SerdeError, match="don't know"):
         serde.from_dict(Choice, {"answer": "no"})
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_quoted_literal_union(se: Any, de: Any) -> None:
+    @serde.serde
+    class Answer:
+        value: Union[Literal["don't know", 'say "hi"'], int]
+
+    for answer in (Answer("don't know"), Answer('say "hi"'), Answer(42)):
+        assert de(Answer, se(answer)) == answer
+    with pytest.raises(serde.SerdeError, match="don't know"):
+        serde.from_dict(Answer, {"value": "no"})
 
 
 @serde.serde

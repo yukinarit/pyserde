@@ -1831,15 +1831,17 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     {% if is_plain_class(t) -%}
     ensure(isinstance(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
     {% else -%}
-    ensure(is_bearable(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    ensure(is_bearable(res, {{typename(t)}}),
+           {{repr("object is not of type '" + typename(t) + "'")}})
     {% endif -%}
     return res
   except Exception as e:
-    errors.append(f" Failed to deserialize into {{typename(t)}}: {e}")
+    errors.append({{repr(" Failed to deserialize into " + typename(t) + ": ")}} + str(e))
   {% endif -%}
   {% endfor %}
   raise SerdeError("Can not deserialize " + repr(data) + " of type " + \
-          typename(type(data)) + " into {{union_name}}.\\nReasons:\\n" + "\\n".join(errors))
+          typename(type(data)) + {{repr(" into " + union_name)}} +
+          ".\\nReasons:\\n" + "\\n".join(errors))
 """,
             "literal": """
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
@@ -2084,6 +2086,7 @@ def render_union_func(
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
+        repr=repr,
     )
 
 

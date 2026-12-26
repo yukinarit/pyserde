@@ -845,7 +845,7 @@ def {{func}}(obj, reuse_instances, convert_sets, skip_none=False):
                    repr(obj) + \
                    " of type " + \
                    typename(type(obj)) + \
-                   " for {{union_name}}")
+                   {{repr(" for " + union_name)}})
 """,
         }
     )
@@ -984,6 +984,7 @@ def render_union_func(
         arg=lambda x: SeField(x, "obj"),
         rvalue=renderer.render,
         typename=typename,
+        repr=repr,
     )
 
 
