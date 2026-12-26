@@ -9,6 +9,8 @@ from beartype.roar import BeartypeCallHintViolation
 from typing import (
     ClassVar,
     Generic,
+    Literal,
+    NamedTuple,
     NewType,
     Optional,
     TypeVar,
@@ -1816,6 +1818,241 @@ def test_generic_with_generic_dataclass_arg() -> None:
     # Nested more than one level deep also works.
     f3 = Foo(Bar(Bar(10)))
     assert f3 == serde.json.from_json(Foo[Bar[Bar[int]]], serde.json.to_json(f3))
+
+
+T_box = TypeVar("T_box")
+
+
+@serde.serde
+class Box(Generic[T_box]):
+    value: T_box
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_generic_field_with_concrete_type_arg(se: Any, de: Any) -> None:
+    T = TypeVar("T")
+    U = TypeVar("U")
+
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Pair(Generic[T, U]):
+        first: Box[T]
+        second: U
+
+    @serde.serde(rename_all="camelcase")
+    class Foo:
+        item_box: Box[Item]
+        day_box: Box[datetime.date]
+        list_box: Box[list[Item]]
+        nested_box: Box[Box[Item]]
+        pair: Pair[Item, datetime.date]
+        boxes: list[Box[Item]]
+        by_name: dict[str, Box[Item]]
+        flat: Box[Item] = serde.field(flatten=True)
+        opt_box: Optional[Box[Item]] = None
+
+    day = datetime.date(2024, 1, 2)
+    box = Box(Item(1))
+    f = Foo(
+        item_box=box,
+        day_box=Box(day),
+        list_box=Box([Item(2)]),
+        nested_box=Box(box),
+        pair=Pair(box, day),
+        boxes=[box],
+        by_name={"a": box},
+        flat=Box(Item(3)),
+        opt_box=box,
+    )
+    assert f == de(Foo, se(f))
+
+    # A generic class with a field of a concrete type, next to its own type var.
+    @serde.serde
+    class Page(Generic[T]):
+        head: Box[Item]
+        body: Box[T]
+
+    p = Page(box, Box(day))
+    assert p == de(Page[datetime.date], se(p))
+
+
+def test_generic_field_msgpack_named_false_round_trip() -> None:
+    from serde.msgpack import from_msgpack, to_msgpack
+
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Foo:
+        box: Box[Item]
+
+    f = Foo(Box(Item(1)))
+    assert f == from_msgpack(Foo, to_msgpack(f, named=False), named=False)
+
+
+def test_generic_top_level_tuple_round_trip() -> None:
+    @serde.serde
+    class Item:
+        v: int
+
+    assert Box(Item(1)) == serde.from_tuple(Box[Item], serde.to_tuple(Box(Item(1))))
+
+
+def test_generic_tuple_hand_made_values() -> None:
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Foo:
+        box: Box[Item]
+
+    assert Box(Item(1)) == serde.from_tuple(Box[Item], ((1,),))
+    assert Box(Item(1)) == serde.from_tuple(Box[Item], ([1],))
+    assert Foo(Box(Item(1))) == serde.from_tuple(Foo, (((1,),),))
+    assert Foo(Box(Item(1))) == serde.from_tuple(Foo, (([1],),))
+
+    # Nested type arguments accept both mappings (from to_tuple) and tuples/lists.
+    assert Box([Item(1)]) == serde.from_tuple(Box[list[Item]], serde.to_tuple(Box([Item(1)])))
+    assert Box([Item(1)]) == serde.from_tuple(Box[list[Item]], ([(1,)],))
+    assert Box({"a": Item(1)}) == serde.from_tuple(
+        Box[dict[str, Item]], serde.to_tuple(Box({"a": Item(1)}))
+    )
+    assert Box({"a": Item(1)}) == serde.from_tuple(Box[dict[str, Item]], ({"a": (1,)},))
+    assert Box(Item(1)) == serde.from_tuple(Box[Optional[Item]], serde.to_tuple(Box(Item(1))))
+    assert Box(None) == serde.from_tuple(Box[Optional[Item]], serde.to_tuple(Box(None)))
+    assert Box(Item(1)) == serde.from_tuple(Box[Optional[Item]], ((1,),))
+    assert Box(Box(Item(1))) == serde.from_tuple(Box[Box[Item]], serde.to_tuple(Box(Box(Item(1)))))
+    assert Box(Box(Item(1))) == serde.from_tuple(Box[Box[Item]], (((1,),),))
+    assert Box(Box(Item(1))) == serde.from_tuple(Box[Box[Item]], (({"v": 1},),))
+
+    # Named formats keep rejecting tuples for dataclass values.
+    with pytest.raises(serde.SerdeError, match="expected a mapping"):
+        serde.from_dict(Box[Item], {"value": (1,)})
+    with pytest.raises(serde.SerdeError, match="expected a mapping"):
+        serde.from_dict(Foo, {"box": {"value": (1,)}})
+
+
+class _Pt(NamedTuple):
+    x: int
+    y: int
+
+
+# JSON, YAML and TOML give a list back for a NamedTuple, so they are not equal.
+@pytest.mark.parametrize("se,de", formats_except(format_json, format_yaml, format_toml))
+def test_generic_field_namedtuple_round_trip(se: Any, de: Any) -> None:
+    # With a NamedTuple type argument the value is read as it was written,
+    # which equals the NamedTuple.
+    @serde.serde
+    class Foo:
+        box: Box[_Pt]
+        opt: Optional[Box[_Pt]] = None
+        lst: list[Box[_Pt]] = dataclasses.field(default_factory=list)
+
+    f = Foo(Box(_Pt(1, 2)), Box(_Pt(3, 4)), [Box(_Pt(5, 6))])
+    result = de(Foo, se(f))
+    assert f == result
+    # Plain tuple is the current expected result; it equals the NamedTuple.
+    assert type(result.box.value) is tuple
+
+    from serde.msgpack import from_msgpack, to_msgpack
+
+    msgpack_result = from_msgpack(Foo, to_msgpack(f, named=False), named=False)
+    assert f == msgpack_result
+    assert type(msgpack_result.box.value) is tuple
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_json, format_yaml, format_toml))
+def test_generic_field_union_with_namedtuple_round_trip(se: Any, de: Any) -> None:
+    # With Union[NamedTuple, int] the value is read as it was written.
+    @serde.serde
+    class Foo:
+        box: Box[Union[_Pt, int]]
+
+    for value in (_Pt(1, 2), 5):
+        f = Foo(Box(value))
+        assert f == de(Foo, se(f))
+
+
+def test_generic_field_union_type_arg() -> None:
+    # A union type argument keeps the raw value, so an int is still accepted for a float.
+    @serde.serde
+    class Foo:
+        a: Box[Union[str, float]]
+        b: Box[Union[float, int]]
+
+    f = Foo(Box(1), Box(1.5))
+    assert f == serde.from_dict(Foo, serde.to_dict(f))
+    assert f == serde.from_dict(Foo, serde.to_dict(f), deserialize_numbers=float)
+
+
+def test_generic_field_scope_does_not_grow() -> None:
+    # Rendering again, or calling from_dict again, must not add entries to the scope.
+    @serde.serde
+    class Item:
+        v: int
+
+    @serde.serde
+    class Foo:
+        a: Box[Item]
+        b: Box[Item]
+        c: Box[Union[int, str]]
+
+    size = len(Foo.__serde__.de_generics)
+    data = {"a": {"value": {"v": 1}}, "b": {"value": {"v": 2}}, "c": {"value": 3}}
+    for _ in range(3):
+        assert serde.from_dict(Foo, data) == Foo(Box(Item(1)), Box(Item(2)), Box(3))
+    serde.deserialize(Foo)
+    assert len(Foo.__serde__.de_generics) == size
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_generic_field_with_literal_type_arg(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        s: Box[Literal["a", "b"]]
+        i: Box[Literal[1, 2]]
+        lst: Box[list[Literal["a", "b"]]]
+        opt: Box[Optional[Literal["a", "b"]]]
+
+    f = Foo(Box("a"), Box(2), Box(["a", "b"]), Box("b"))
+    assert f == de(Foo, se(f))
+    assert f.s == de(Box[Literal["a", "b"]], se(f.s))
+
+
+def test_generic_field_rejects_wrong_value() -> None:
+    @serde.serde
+    class Foo:
+        i: Box[int]
+
+    @serde.serde
+    class Bar:
+        s: Box[Literal["a", "b"]]
+
+    with pytest.raises(serde.SerdeError, match="invalid literal for int"):
+        serde.from_dict(Foo, {"i": {"value": "x"}})
+    with pytest.raises(serde.SerdeError, match="Can not deserialize 'c' as Literal"):
+        serde.from_dict(Bar, {"s": {"value": "c"}})
+    with pytest.raises(serde.SerdeError, match="Can not deserialize 'c' as Literal"):
+        serde.from_dict(Literal["a", "b"], "c")
+
+
+def test_generic_field_deny_unknown_fields() -> None:
+    @serde.serde(deny_unknown_fields=True)
+    class Item:
+        v: int
+
+    @serde.serde
+    class Foo:
+        box: Box[Item]
+
+    assert serde.from_dict(Foo, {"box": {"value": {"v": 1}}}) == Foo(Box(Item(1)))
+    with pytest.raises(serde.SerdeError, match="unknown fields"):
+        serde.from_dict(Foo, {"box": {"value": {"v": 1, "x": 2}}})
 
 
 @pytest.mark.parametrize("se,de", all_formats)

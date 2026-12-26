@@ -273,6 +273,9 @@ class Scope:
     union_se_args: dict[str, list[type[Any]]] = dataclasses.field(default_factory=dict)
     """ The union serializing functions need references to their types """
 
+    de_generics: list[Any] = dataclasses.field(default_factory=list)
+    """ Generic field types with concrete arguments, e.g. Foo[Bar], used in the generated code """
+
     reuse_instances_default: bool = True
     """ Default values for to_dict & from_dict arguments """
 

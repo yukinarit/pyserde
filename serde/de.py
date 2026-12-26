@@ -696,10 +696,16 @@ def _call_generated_func(
         raise SerdeError(e) from None
 
 
+def _obj_func_name(o: Any, named: bool | None) -> str:
+    if named is None:
+        return FROM_ITER if isinstance(o, (tuple, list)) else FROM_DICT
+    return FROM_DICT if named else FROM_ITER
+
+
 def from_obj(
     c: type[T],
     o: Any,
-    named: bool,
+    named: bool | None,
     reuse_instances: bool | None,
     deserialize_numbers: Callable[[str | int], float] | None = None,
 ) -> T:
@@ -707,6 +713,8 @@ def from_obj(
     Deserialize from an object into an instance of the type specified as arg `c`.
     `c` can be either primitive type, `list`, `tuple`, `dict` or `deserialize` class.
 
+    * `named`: Read dataclasses by name (`True`) or position (`False`). `None` reads a tuple or
+      list by position and anything else by name.
     * `deserialize_numbers`: Optional callable to coerce numeric input into float (and subclasses)
       when a float target is encountered. Useful for callers that want to treat ints or strings as
       floats.
@@ -714,8 +722,10 @@ def from_obj(
 
     res: Any
 
+    func_name = _obj_func_name(o, named)
+
     # Fast path for a pyserde class: call its generated function directly.
-    func = _generated_func(c, o, FROM_DICT if named else FROM_ITER)
+    func = _generated_func(c, o, func_name)
     if func is not None:
         return _call_generated_func(func, c, o, reuse_instances, deserialize_numbers)  # type: ignore[no-any-return]
 
@@ -733,7 +743,6 @@ def from_obj(
 
     def deserializable_to_obj(cls: type[T]) -> T:
         serde_scope: Scope = getattr(cls, SERDE_SCOPE)
-        func_name = FROM_DICT if named else FROM_ITER
         res = serde_scope.funcs[func_name](
             cls,
             maybe_generic=maybe_generic,
@@ -784,6 +793,11 @@ def from_obj(
             from .numpy import deserialize_numpy_array_direct
 
             res = deserialize_numpy_array_direct(c, o)
+        elif is_literal(c):
+            # Raise the same error as the generated literal function.
+            if o not in type_args(c):
+                raise SerdeError(f"Can not deserialize {o!r} as {typename(c)}.")
+            res = o
         elif is_datetime(c):
             res = c.fromisoformat(o)
         elif isinstance(c, type) and issubclass(c, float):
@@ -1101,6 +1115,25 @@ def defields(cls: type[Any]) -> list[DeField[Any]]:
     )
 
 
+def _reads_raw(typ: Any, seen: tuple[Any, ...] = ()) -> bool:
+    """
+    Test if the type is or contains a NamedTuple class or a union other than Optional, also
+    through a type alias or NewType. A type var with such a type argument keeps the raw value.
+    `seen` holds the aliases on the way here, since an alias can be recursive.
+    """
+    if is_pep695_type_alias(get_origin(typ)):
+        # Alias[int] unwraps to a value that still has the type vars of the alias.
+        return True
+    if is_pep695_type_alias(typ) or is_new_type_container(typ):
+        return typ not in seen and _reads_raw(unwrap_type_alias(typ), (*seen, typ))
+    if is_union(typ) and not is_opt(typ):
+        return True
+    origin = get_origin(typ) or typ
+    if isinstance(origin, type) and issubclass(origin, tuple) and hasattr(origin, "_fields"):
+        return True
+    return any(_reads_raw(arg, seen) for arg in get_args(typ))
+
+
 @dataclass
 class Renderer:
     """
@@ -1205,7 +1238,8 @@ class Renderer:
             index = find_generic_arg(self.cls, arg.type)
             res = (
                 f"from_obj(get_generic_arg(maybe_generic, maybe_generic_type_vars, "
-                f"variable_type_args, {index}), {arg.data}, named={not arg.iterbased}, "
+                f"variable_type_args, {index}), {arg.data}, "
+                f"named={None if arg.iterbased else True}, "
                 "reuse_instances=reuse_instances, deserialize_numbers=deserialize_numbers)"
             )
         elif is_literal(arg.type):
@@ -1263,11 +1297,24 @@ class Renderer:
             else:
                 var = arg.datavar
 
-        type_args_str = [str(t).lstrip("~") for t in arg.type_args] if arg.type_args else None
+        generic = cast(Any, arg.type)[tuple(arg.type_args)] if arg.type_args else None
+
+        if self.cls and generic and not generic.__parameters__ and not _reads_raw(generic):
+            # e.g. Foo[Bar]: the arguments don't depend on the type vars of this class.
+            generics = getattr(self.cls, SERDE_SCOPE).de_generics
+            if generic not in generics:
+                generics.append(generic)
+            index = generics.index(generic)
+            generic_opts = f"maybe_generic=serde_scope.de_generics[{index}]"
+        else:
+            type_args_str = [str(t).lstrip("~") for t in arg.type_args] if arg.type_args else None
+            generic_opts = (
+                "maybe_generic=maybe_generic, maybe_generic_type_vars=maybe_generic_type_vars, "
+                f"variable_type_args={type_args_str}"
+            )
 
         opts = (
-            "maybe_generic=maybe_generic, maybe_generic_type_vars=maybe_generic_type_vars, "
-            f"variable_type_args={type_args_str}, reuse_instances=reuse_instances, "
+            f"{generic_opts}, reuse_instances=reuse_instances, "
             "deserialize_numbers=deserialize_numbers"
         )
 
