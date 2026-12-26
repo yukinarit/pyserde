@@ -287,6 +287,9 @@ class Scope:
     transparent: bool = False
     """If True, serialize/deserialize as the single inner field (serde-rs `transparent`)."""
 
+    de_item_count: int = 1
+    """ Number of tuple items the generated from_iter function reads """
+
     se_plain: bool = False
     """ True when no class-level option of serialize changes the output of to_dict, so
     the output depends only on the fields (see serde.passthrough) """
