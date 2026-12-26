@@ -1462,6 +1462,22 @@ def test_frozenset() -> None:
     assert fs == frozenset([1, 2])
 
 
+def test_bare_frozenset_top_level() -> None:
+    values = serde.json.from_json(frozenset, "[1,2]")
+    assert type(values) is frozenset
+    assert values == frozenset({1, 2})
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_bare_frozenset_field(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        groups: set[frozenset]
+
+    foo = Foo({frozenset({1, 2})})
+    assert de(Foo, se(foo)) == foo
+
+
 def test_defaultdict() -> None:
     from collections import defaultdict
 

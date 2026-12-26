@@ -622,7 +622,7 @@ def _from_obj_collection(
         return [thisfunc(type_args(c)[0], e) for e in o]
     if is_set(c):
         if is_bare_set(c):
-            return set(o)
+            return frozenset(o) if is_frozen_set(c) else set(o)
         if is_frozen_set(c):
             return frozenset(thisfunc(type_args(c)[0], e) for e in o)
         return {thisfunc(type_args(c)[0], e) for e in o}
@@ -1325,11 +1325,11 @@ class Renderer:
         """
         Render rvalue for set.
         """
+        ctor = "frozenset" if is_frozen_set(arg.type) else "set"
         if is_bare_set(arg.type):
-            return f"set({arg.data})"
+            return f"{ctor}({arg.data})"
         else:
             rvalue = self.render(arg[0])
-            ctor = "frozenset" if is_frozen_set(arg.type) else "set"
             return self._copy_plain(
                 rvalue, f"{ctor}({arg.data})", f"{ctor}({rvalue} for v in {arg.data})"
             )
