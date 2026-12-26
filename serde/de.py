@@ -636,8 +636,10 @@ def _from_obj_collection(
         key = _key_func(type_args(c)[0], thisfunc)
         return collections.Counter({key(k): v for k, v in o.items()})
     if is_tuple(c):
-        if is_bare_tuple(c) or is_variable_tuple(c):
-            return tuple(e for e in o)
+        if is_bare_tuple(c):
+            return tuple(o)
+        if is_variable_tuple(c):
+            return tuple(thisfunc(type_args(c)[0], e) for e in o)
         return tuple(thisfunc(type_args(c)[i], e) for i, e in enumerate(o))
     if is_dict(c):
         if is_bare_dict(c):
@@ -784,6 +786,11 @@ def from_obj(
             from .numpy import deserialize_numpy_array_direct
 
             res = deserialize_numpy_array_direct(c, o)
+        elif is_literal(c):
+            # Raise the same error as the generated literal function.
+            if o not in type_args(c):
+                raise SerdeError(f"Can not deserialize {o!r} as {typename(c)}.")
+            res = o
         elif is_datetime(c):
             res = c.fromisoformat(o)
         elif isinstance(c, type) and issubclass(c, float):

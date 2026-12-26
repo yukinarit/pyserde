@@ -1,14 +1,17 @@
 # pyright: reportInvalidTypeForm=false, reportGeneralTypeIssues=false
 
 import dataclasses
+import decimal
 import enum
 import logging
+import pathlib
 import uuid
 import datetime
 from beartype.roar import BeartypeCallHintViolation
 from typing import (
     ClassVar,
     Generic,
+    Literal,
     NewType,
     Optional,
     TypeVar,
@@ -304,6 +307,47 @@ def test_top_level_dict_with_a_key_that_is_not_a_float() -> None:
 
     with pytest.raises(serde.SerdeError):
         from_json(dict[float, int], '{"x":1}')
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (tuple[datetime.date, ...], (datetime.date(2020, 1, 2), datetime.date(2021, 3, 4))),
+        (tuple[data.Pri, ...], (data.Pri(1, "a", 1.5, True), data.Pri(2, "b", 2.5, False))),
+        (tuple[tuple[uuid.UUID, ...], ...], ((uuid.UUID(int=1),), ())),
+        (list[tuple[decimal.Decimal, ...]], [(decimal.Decimal("1.50"),)]),
+        (Optional[tuple[pathlib.PurePosixPath, ...]], (pathlib.PurePosixPath("/a"),)),
+        (dict[str, tuple[data.IE, ...]], {"k": (data.IE.V0, data.IE.V1)}),
+        (tuple[Literal["a", "b"], ...], ("a", "b")),
+        (tuple[Any, ...], (1, "a")),
+        (tuple[int, ...], ()),
+    ],
+    ids=[
+        "date",
+        "dataclass",
+        "nested",
+        "list",
+        "optional",
+        "dict",
+        "literal",
+        "any",
+        "empty",
+    ],
+)
+def test_top_level_variable_tuple(se: Any, de: Any, typ: Any, value: Any) -> None:
+    assert de(typ, se(value)) == value
+
+
+def test_top_level_variable_tuple_converts_elements() -> None:
+    from serde.json import from_json
+
+    floats = from_json(tuple[float, ...], "[1, 2]")
+    assert floats == (1.0, 2.0)
+    assert [type(v) for v in floats] == [float, float]
+
+    with pytest.raises(serde.SerdeError):
+        from_json(tuple[data.Pri, ...], '[{"i": 1}]')
 
 
 def test_deserialize_enum_helper() -> None:
