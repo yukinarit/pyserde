@@ -974,6 +974,13 @@ class FlatTuplePlain:
     z: str = "z"
 
 
+@serde
+class FlatTupleKwOnly:
+    v: FlatTupleInner = field(flatten=True, kw_only=True)
+    y: int = field(kw_only=True, default=5)
+    z: str = "z"
+
+
 @pytest.mark.parametrize(
     "obj,expected",
     [
@@ -986,6 +993,7 @@ class FlatTuplePlain:
         (FlatTupleOptSkip(FlatTupleSkipInner(), "a"), ((), "a")),
         (FlatTupleGeneric(FlatTupleGenericInner[int](1, 2), "a"), (1, 2, "a")),
         (FlatTuplePlain(FlatTuplePlainInner(1, 2), "a"), (1, 2, "a")),
+        (FlatTupleKwOnly("a", v=FlatTupleInner(1, 2), y=3), (1, 2, 3, "a")),
     ],
 )
 def test_flatten_tuple_offsets_round_trip(obj: Any, expected: tuple[Any, ...]) -> None:
