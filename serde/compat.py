@@ -169,6 +169,8 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
     'Union[Optional[Foo], list[Foo], str, int]'
     >>> typename(set[Foo])
     'set[Foo]'
+    >>> typename(frozenset[Foo])
+    'frozenset[Foo]'
     >>> typename(Any)
     'Any'
     """
@@ -194,12 +196,13 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
         else:
             return f"{mod}list"
     elif is_set(typ):
+        set_name = "frozenset" if is_frozen_set(typ) else "set"
         args = type_args(typ)
         if args:
             et = thisfunc(args[0])
-            return f"{mod}set[{et}]"
+            return f"{mod}{set_name}[{et}]"
         else:
-            return f"{mod}set"
+            return f"{mod}{set_name}"
     elif is_dict(typ):
         args = type_args(typ)
         if args and len(args) == 2:

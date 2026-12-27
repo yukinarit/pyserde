@@ -161,6 +161,25 @@ def test_union_containers() -> None:
     assert v == from_json(ContUnion, s)
 
 
+def test_union_with_frozenset() -> None:
+    for typ in (Union[int, frozenset], Union[int, frozenset[int]]):
+        v = from_json(typ, "[1,2]")
+        assert type(v) is frozenset
+        assert v == frozenset({1, 2})
+        assert from_json(typ, "10") == 10
+
+    @serde
+    class Foo:
+        v: Union[int, frozenset]
+        w: Union[int, frozenset[int]]
+
+    foo = Foo(frozenset({1}), frozenset({2}))
+    for se, de in ((to_dict, from_dict), (to_tuple, from_tuple), (to_json, from_json)):
+        ff = de(Foo, se(foo))
+        assert ff == foo
+        assert type(ff.v) is type(ff.w) is frozenset
+
+
 def test_union_with_literal() -> None:
     v = LitUnion(10)
     s = '{"v":10}'
