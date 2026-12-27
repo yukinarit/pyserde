@@ -997,14 +997,19 @@ def literal_func_name(literal_args: Sequence[Any]) -> str:
 
     * `literal_args`: arguments of a Literal
 
-    >>> literal_func_name(["r", "w", "a", "x", "r+", "w+", "a+", "x+"])
-    'literal_de_r_str_w_str_a_str_x_str_r__str_w__str_a__str_x__str'
+    >>> literal_func_name(["r", "x+"])
+    'literal_de_r__str__x_u00002b__str'
     """
-    return re.sub(
-        r"[^A-Za-z0-9]",
-        "_",
-        f"{LITERAL_DE_PREFIX}_{'_'.join(f'{a}_{typename(type(a))}' for a in literal_args)}",
-    )
+
+    # Replacing every punctuation character with an underscore makes distinct
+    # literals share a generated function (e.g. "in-progress" and "in_progress").
+    # Escape each component instead, then use a separator that cannot appear in
+    # an escaped component. The names stay deterministic across processes.
+    def escape(value: str) -> str:
+        return re.sub(r"[^A-Za-z0-9]", lambda m: f"_u{ord(m[0]):06x}", value)
+
+    components = (escape(part) for a in literal_args for part in (str(a), typename(type(a))))
+    return f"{LITERAL_DE_PREFIX}_{'__'.join(components)}"
 
 
 @dataclass(frozen=True)
