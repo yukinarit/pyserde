@@ -174,7 +174,12 @@ def test_union_with_frozenset() -> None:
         w: Union[int, frozenset[int]]
 
     foo = Foo(frozenset({1}), frozenset({2}))
-    for se, de in ((to_dict, from_dict), (to_tuple, from_tuple), (to_json, from_json)):
+    formats: list[tuple[Any, Any]] = [
+        (to_dict, from_dict),
+        (to_tuple, from_tuple),
+        (to_json, from_json),
+    ]
+    for se, de in formats:
         ff = de(Foo, se(foo))
         assert ff == foo
         assert type(ff.v) is type(ff.w) is frozenset
