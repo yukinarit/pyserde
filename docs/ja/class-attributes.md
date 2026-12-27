@@ -251,3 +251,25 @@ from_json(Foo, '{"a": 10, "b": "foo", "c": 100.0, "d": true}')
 上記のコードはフィールドcとdという宣言されていないフィールドがあるためエラーとなります。
 
 完全な例については、[examples/deny_unknown_fields.py](https://github.com/yukinarit/pyserde/blob/main/examples/deny_unknown_fields.py)を参照してください。
+
+### **`require_optional_fields`**
+
+デフォルトでは、初期値のない `Optional` フィールドのキーが入力にない場合、値は `None` になります。`@serde` または `@deserialize` に `require_optional_fields=True` を指定すると、キーが必須になります。明示的に指定した `None`（JSON の `null`）は引き続き受け付けます。
+
+```python
+from serde import from_dict, serde
+
+@serde(require_optional_fields=True)
+class User:
+    name: str | None
+    email: str | None = None
+
+assert from_dict(User, {"name": None}) == User(None)
+from_dict(User, {})  # name がないため SerdeError が発生
+```
+
+キーにはシリアライズ時の名前またはエイリアスを使えます。初期値や `default_factory` がある場合はキーを省略できます。このオプションは、`int | str | None` などのユニオンを含め、指定したクラスのキーを持つフィールドに適用されます。ネストしたクラスやサブクラスを含め、必要なクラスごとに指定してください。`flatten` したクラス自体にはキーがありません。
+
+シリアライズの動作は変わりません。TOML や `skip_none=True` などで必須のキーが省略された場合、そのままではデシリアライズできません。
+
+完全な例については、[examples/require_optional_fields.py](https://github.com/yukinarit/pyserde/blob/main/examples/require_optional_fields.py)を参照してください。

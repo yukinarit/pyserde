@@ -234,3 +234,25 @@ from_json(Foo, '{"a": 10, "b": "foo", "c": 100.0, "d": true}')
 This will raise a `SerdeError` since fields c and d are not recognized members of Foo.
 
 See [examples/deny_unknown_fields.py](https://github.com/yukinarit/pyserde/blob/main/examples/deny_unknown_fields.py) for complete example.
+
+### **`require_optional_fields`**
+
+By default, a missing `Optional` field without a default becomes `None`. Set `require_optional_fields=True` on `@serde` or `@deserialize` to require the key while still accepting an explicit `None` (JSON `null`).
+
+```python
+from serde import from_dict, serde
+
+@serde(require_optional_fields=True)
+class User:
+    name: str | None
+    email: str | None = None
+
+assert from_dict(User, {"name": None}) == User(None)
+from_dict(User, {})  # raises SerdeError for the missing name
+```
+
+The key can be the serialized name or any alias. A default or `default_factory` still allows the key to be omitted. The option applies to named fields of the decorated class, including unions such as `int | str | None`. Set the option on each class that needs it, including nested classes and subclasses. A flattened class has no key of its own.
+
+Serialization is unchanged. If a format such as TOML or an option such as `skip_none=True` omits a required key, the result cannot be read back without that key.
+
+See [examples/require_optional_fields.py](https://github.com/yukinarit/pyserde/blob/main/examples/require_optional_fields.py) for complete example.

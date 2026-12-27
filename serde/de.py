@@ -385,6 +385,7 @@ def deserialize(
     class_deserializer: ClassDeserializer | None = None,
     deny_unknown_fields: bool = False,
     transparent: bool = False,
+    require_optional_fields: bool = False,
     **kwargs: Any,
 ) -> type[T]:
     """
@@ -557,6 +558,7 @@ def deserialize(
                 type_check,
                 class_deserializer=class_deserializer,
                 deny_unknown_fields=deny_unknown_fields,
+                require_optional_fields=require_optional_fields,
                 init_check=init_check is not None,
             ),
             g,
@@ -1899,6 +1901,10 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   __{{f.name}} = {{rvalue(field_arg)}}
   {% else %}
   try:
+    {%- if require_optional_fields and not f.flatten and is_nullable(f.type) %}
+    if not _exists_by_aliases(data, {{ [field_arg.conv_name()] + field_arg.alias }}):
+      raise KeyError
+    {%- endif %}
     __{{f.name}} = {{rvalue(field_arg)}}
   except KeyError:
     raise SerdeError(
@@ -2168,6 +2174,15 @@ def _collect_known_fields(
     return known
 
 
+def _is_nullable(typ: Any) -> bool:
+    # A union with None can also have more than two members, or None first.
+    if typing.get_origin(typ) is typing.Annotated:
+        return _is_nullable(typing.get_args(typ)[0])
+    if is_pep695_type_alias(typ) or is_new_type_container(typ):
+        return _is_nullable(unwrap_type_alias(typ))
+    return typ is type(None) or (is_union(typ) and type(None) in get_args(typ))
+
+
 def render_from_dict(
     cls: type[Any],
     rename_all: str | None = None,
@@ -2176,6 +2191,8 @@ def render_from_dict(
     class_deserializer: ClassDeserializer | None = None,
     deny_unknown_fields: bool = False,
     init_check: bool = False,
+    *,
+    require_optional_fields: bool,
 ) -> str:
     renderer = Renderer(
         FROM_DICT,
@@ -2228,6 +2245,8 @@ def render_from_dict(
             rvalue=renderer.render,
             arg=functools.partial(to_arg, rename_all=rename_all),
             deny_unknown_fields=deny_unknown_fields,
+            require_optional_fields=require_optional_fields,
+            is_nullable=_is_nullable,
             known_fields=known_fields,
             has_flatten_dict=has_flatten_dict,
             is_flatten_dict=is_flatten_dict,

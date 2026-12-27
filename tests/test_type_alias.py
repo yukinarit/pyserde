@@ -22,6 +22,28 @@ _PEP695_REASON = "PEP 695 `type` statement requires Python 3.12+."
 Bar = TypeAliasType("Bar", list[int])
 Baz = TypeAliasType("Baz", Bar)
 Number = TypeAliasType("Number", typing.Annotated[int, "metadata"])
+MaybeInt = TypeAliasType("MaybeInt", typing.Annotated[int | None, "metadata"])
+MaybeId = typing.NewType("MaybeId", typing.Optional[int])  # type: ignore[valid-newtype]
+
+
+def test_require_optional_fields_type_alias() -> None:
+    @deserialize(require_optional_fields=True, type_check=disabled)
+    class Foo:
+        value: MaybeInt
+
+    assert from_dict(Foo, {"value": None}).value is None
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_dict(Foo, {})
+
+
+def test_require_optional_fields_new_type() -> None:
+    @deserialize(require_optional_fields=True, type_check=disabled)
+    class Foo:
+        value: MaybeId  # pyright: ignore[reportInvalidTypeForm]
+
+    assert from_dict(Foo, {"value": None}).value is None
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_dict(Foo, {})
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason=_PEP695_REASON)
