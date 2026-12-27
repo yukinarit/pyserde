@@ -266,7 +266,7 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
 
 def stringify_literal(v: Any) -> str:
     if isinstance(v, str):
-        return f"'{v}'"
+        return repr(v)
     else:
         return str(v)
 

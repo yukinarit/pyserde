@@ -7,9 +7,11 @@ from __future__ import annotations
 import abc
 import copy
 import dataclasses
+import enum
 import functools
 import typing
 import itertools
+import re
 import jinja2
 from dataclasses import dataclass, is_dataclass
 from typing import Any, Generic, Literal, TypeVar
@@ -39,6 +41,7 @@ from .compat import (
     is_bare_list,
     is_bare_opt,
     is_bare_set,
+    is_frozen_set,
     is_bare_tuple,
     is_class_var,
     is_counter,
@@ -477,7 +480,7 @@ def to_obj(
         # pyserde generates a wrapper (de)serializable dataclass on the fly,
         # and use it to serialize the object.
         if c and is_union(c) and not is_opt(c):
-            return CACHE.serialize_union(c, o)
+            return CACHE.serialize_union(c, o, convert_sets, skip_none)
 
         if o is None:
             return None
@@ -696,7 +699,10 @@ def sefields(cls: type[Any], serialize_class_var: bool = False) -> Iterator[SeFi
 
 
 def add_field_serializers_to_scope(
-    sfields: Iterator[SeField[Any]], g: dict[str, Any], serialize_class_var: bool = False
+    sfields: Iterator[SeField[Any]],
+    g: dict[str, Any],
+    serialize_class_var: bool = False,
+    path: str = "",
 ) -> None:
     """
     Register custom field serializers and skip_if predicates in the generated globals.
@@ -704,10 +710,12 @@ def add_field_serializers_to_scope(
     A flattened dataclass field is rendered inline in the enclosing class's serialize
     function, so the custom serializers and skip_if predicates of its inner fields must
     be available in this scope too, not only those of the top-level fields (#453).
+
+    * `path`: The path of the flattened field that has `sfields`, e.g. "obj.a"
     """
     for f in sfields:
         if f.skip_if:
-            g[f.skip_if.name] = f.skip_if
+            g[_flattened_skip_if_name(path, f) if path else f.skip_if.name] = f.skip_if
         if f.serializer:
             g[f.serializer.name] = f.serializer
         if f.flatten:
@@ -715,8 +723,20 @@ def add_field_serializers_to_scope(
             inner_cls = get_dataclass_type(inner.type)
             if inner_cls is not None:
                 add_field_serializers_to_scope(
-                    sefields(inner_cls, serialize_class_var), g, serialize_class_var
+                    sefields(inner_cls, serialize_class_var),
+                    g,
+                    serialize_class_var,
+                    f"{path or 'obj'}.{f.name}",
                 )
+
+
+def _flattened_skip_if_name(path: str, f: SeField[Any]) -> str:
+    """
+    Name of the skip_if predicate of a field in a flattened dataclass. It has the path,
+    because the enclosing class can have a field with the same name.
+    """
+    assert f.skip_if
+    return f"{path.replace('.', '__')}__{f.skip_if.name}"
 
 
 jinja2_env = jinja2.Environment(
@@ -742,7 +762,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% endif -%}
   res = {}
   {% for f in fields -%}
-  {% if not (f.skip or f.skip_serializing) -%}
+  {% if lvalue(f) and not (f.skip or f.skip_serializing) -%}
   subres = {{rvalue(f)}}
   {% if lvalue(f) == '__FLATTEN_DICT__' -%}
   # Merge flattened dict into result (declared fields take precedence)
@@ -753,6 +773,9 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   {% elif f.skip_if -%}
   if not {{f.skip_if.name}}(subres):
     {{lvalue(f)}} = subres
+    {% for line in flattened_skip_if(f) -%}
+    {{line}}
+    {% endfor %}
   {% elif is_flatten_opt(f) -%}
   # A flattened field that is None adds no keys, and missing keys deserialize to None
   if {{f.varname}} is not None:
@@ -764,6 +787,11 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
   else:
     {{lvalue(f)}} = subres
   {% endif -%}
+  {% endif %}
+  {% if not (f.skip or f.skip_serializing) and not (f.skip_if and lvalue(f)) -%}
+  {% for line in flattened_skip_if(f) -%}
+  {{line}}
+  {% endfor -%}
   {% endif %}
 
   {% endfor -%}
@@ -845,7 +873,7 @@ def {{func}}(obj, reuse_instances, convert_sets, skip_none=False):
                    repr(obj) + \
                    " of type " + \
                    typename(type(obj)) + \
-                   " for {{union_name}}")
+                   {{repr(" for " + union_name)}})
 """,
         }
     )
@@ -929,6 +957,9 @@ def render_to_dict(
             lvalue=lrenderer.render,
             rvalue=renderer.render,
             is_flatten_opt=_is_flatten_opt,
+            flattened_skip_if=functools.partial(
+                _render_flattened_skip_if, lrenderer=lrenderer, renderer=renderer
+            ),
         )
 
 
@@ -944,10 +975,47 @@ def _literal_fields(
         if f.skip or f.skip_serializing:
             continue
         key = f.conv_name(case)
-        if f.skip_if or _is_flatten_opt(f) or lrenderer.render(f) != f'res["{key}"]':
+        if f.skip_if or f.flatten or lrenderer.render(f) != f'res["{key}"]':
             return None
         pairs.append((key, f))
     return pairs
+
+
+def _render_flattened_skip_if(
+    arg: SeField[Any], lrenderer: LRenderer, renderer: Renderer
+) -> list[str]:
+    """
+    Render the lines that write the fields with `skip_if` of a flattened dataclass.
+
+    The other fields are written with one assignment, see `LRenderer.flatten` and
+    `Renderer.dataclass`. A field with `skip_if` needs its own check.
+    """
+    if not arg.flatten or arg.serializer:
+        return []
+    inner = arg
+    if is_opt(arg.type):
+        inner = arg[0]
+        inner.name = arg.varname
+    cls = get_dataclass_type(inner.type)
+    if cls is None:
+        return []
+
+    lines: list[str] = []
+    for f in sefields(cls, lrenderer.serialize_class_var):
+        f.parent = inner
+        if f.skip or f.skip_serializing:
+            continue
+        lvalue = lrenderer.render(f)
+        nested = _render_flattened_skip_if(f, lrenderer, renderer)
+        if f.skip_if and lvalue and lvalue != "__FLATTEN_DICT__":
+            lines.append(f"subres = {renderer.render(f)}")
+            lines.append(f"if not {_flattened_skip_if_name(inner.varname, f)}(subres):")
+            lines.extend(f"  {line}" for line in [f"{lvalue} = subres", *nested])
+        else:
+            lines.extend(nested)
+    if lines and inner is not arg:
+        return [f"if {arg.varname} is not None:", *(f"  {line}" for line in lines)]
+    return lines
 
 
 def _is_flatten_opt(arg: SeField[Any]) -> bool:
@@ -984,6 +1052,7 @@ def render_union_func(
         arg=lambda x: SeField(x, "obj"),
         rvalue=renderer.render,
         typename=typename,
+        repr=repr,
     )
 
 
@@ -1021,8 +1090,11 @@ class LRenderer:
         assert cls is not None
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
-            flattened.append(self.render(f))
-        return ", ".join(flattened)
+            # `Renderer.dataclass` leaves out the values of these fields too. A field with
+            # `skip_if` is written by `_render_flattened_skip_if`.
+            if not (f.skip or f.skip_serializing or f.skip_if):
+                flattened.append(self.render(f))
+        return ", ".join(filter(None, flattened))
 
 
 @dataclass
@@ -1109,7 +1181,7 @@ class Renderer:
         elif is_none(arg.type):
             res = "None"
         elif is_any(arg.type) or is_bearable(arg.type, TypeVar):  # type: ignore[arg-type]  # pyright: ignore
-            res = f"to_obj({arg.varname}, True, False, False, skip_none, typing.Any)"
+            res = f"to_obj({arg.varname}, True, False, convert_sets, skip_none, typing.Any)"
         elif is_generic(arg.type):
             origin = get_origin(arg.type)
             assert origin
@@ -1150,8 +1222,13 @@ class Renderer:
             flattened = []
             for f in sefields(arg.type, self.serialize_class_var):
                 f.parent = arg
-                flattened.append(self.render(f))
-            return ", ".join(flattened)
+                # `skip_if` has no effect in to_tuple.
+                skip_if = f.skip_if and self.func == TO_DICT
+                if not (f.skip or f.skip_serializing or skip_if):
+                    flattened.append(self.render(f))
+            # from_iter reads one item for a dataclass that has no fields left.
+            empty = "()" if self.func == TO_ITER else ""
+            return ", ".join(filter(None, flattened)) or empty
         else:
             return (
                 f"{arg.varname}.{SERDE_SCOPE}.funcs['{self.func}']({arg.varname}, "
@@ -1199,13 +1276,15 @@ class Renderer:
             earg = arg[0]
             earg.name = "v"
             rvalue = self.render(earg)
+            # A frozenset stays a frozenset: it may be an item of a set.
+            ctor = "frozenset" if is_frozen_set(arg.type) else "set"
             if rvalue == "v":
-                return f"list({arg.varname}) if convert_sets else set({arg.varname})"
+                return f"list({arg.varname}) if convert_sets else {ctor}({arg.varname})"
             comp = (
                 f"[{rvalue} for v in {arg.varname}] "
-                f"if convert_sets else set({rvalue} for v in {arg.varname})"
+                f"if convert_sets else {ctor}({rvalue} for v in {arg.varname})"
             )
-            copy = f"(list({arg.varname}) if convert_sets else set({arg.varname}))"
+            copy = f"(list({arg.varname}) if convert_sets else {ctor}({arg.varname}))"
             return self._copy_plain_union(earg, rvalue, arg.varname, copy, f"({comp})")
 
     def deque(self, arg: SeField[Any]) -> str:
@@ -1282,7 +1361,16 @@ class Renderer:
             )
 
     def enum(self, arg: SeField[Any]) -> str:
-        return f"enum_value({typename(arg.type)}, {arg.varname})"
+        name = typename(arg.type)
+        var = arg.varname
+        call = f"enum_value({name}, {var})"
+        # isinstance, not is_enum: is_enum is cached, and the cache finds an IntEnum
+        # member equal to an int that was checked before.
+        members = typing.cast(type[enum.Enum], arg.type)
+        if not _SIMPLE_VAR.fullmatch(var) or any(isinstance(m.value, enum.Enum) for m in members):
+            return call
+        # enum_value returns the value of a member of this class: skip the call.
+        return f"({var}.value if {var}.__class__ is {name} else {call})"
 
     def primitive(self, arg: SeField[Any]) -> str:
         """
@@ -1333,6 +1421,10 @@ class Renderer:
         return f"{arg.varname}"
 
 
+# A value in the generated code that can be read more than once: a name such as `v`,
+# an attribute such as `obj.a`, or an item such as `obj.a[0]`.
+_SIMPLE_VAR = re.compile(r'[A-Za-z_]\w*(\.\w+|\[\d+\]|\["[^"\\]*"\])*')
+
 _PLAIN_TYPES = {int: "int", str: "str", float: "float", bool: "bool", type(None): "NoneType"}
 
 
@@ -1361,10 +1453,12 @@ def enum_value(cls: Any, e: Any) -> Any:
     """
     Helper function to get value from enum or enum compatible value.
     """
-    if is_enum(e):
+    # isinstance, not is_enum: is_enum is cached, and the cache can return the result of
+    # an earlier call with an equal value, e.g. 200.0 for an IntEnum member of value 200.
+    if isinstance(e, enum.Enum):
         v = e.value
         # Recursively get value of Nested enum.
-        if is_enum(v):
+        if isinstance(v, enum.Enum):
             return enum_value(v.__class__, v)
         else:
             return v

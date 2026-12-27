@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence, Iterable, Mapping
 from beartype import beartype, BeartypeConf
 from beartype.door import is_bearable
 from beartype.roar import BeartypeCallHintParamViolation
+from contextvars import ContextVar
 from dataclasses import dataclass, is_dataclass
 from collections.abc import Iterator
 from typing import Any, Generic, Literal, TypeVar, cast, dataclass_transform, overload
@@ -30,6 +31,7 @@ from .compat import (
     SerdeSkip,
     T,
     UserError,
+    dataclass_fields,
     find_generic_arg,
     get_args,
     get_dataclass_type,
@@ -170,6 +172,133 @@ def _get_by_aliases(d: dict[str, str], aliases: list[str], raise_error: bool = T
         return d[aliases[0]]
     else:
         return _get_by_aliases(d, aliases[1:], raise_error=raise_error)
+
+
+_MAX_REASON_LENGTH = 4000
+""" Max length of the error of one member in the error of a Union """
+
+
+def _shorten(reason: str) -> str:
+    """
+    Cut the middle of a long error message. The error of a Union has the errors of all its
+    members, so without a limit it grows exponentially with the nesting of the data.
+    """
+    if len(reason) <= _MAX_REASON_LENGTH:
+        return reason
+    half = _MAX_REASON_LENGTH // 2
+    return f"{reason[:half]} ...({len(reason) - 2 * half} characters)... {reason[-half:]}"
+
+
+class _UnionResult:
+    """
+    The result of deserializing one value into a Union: an object or an error message.
+    """
+
+    __slots__ = ("refs", "obj", "error", "children", "in_use")
+
+    def __init__(self, refs: Any, obj: Any, error: str | None, children: list[_UnionResult]):
+        self.refs = refs
+        """ Keeps the objects alive whose ids are in the key """
+        self.obj = obj
+        self.error = error
+        self.children = children
+        """ Results that are inside of `obj` """
+        self.in_use = True
+        """ True if `obj` may be a part of the final object """
+
+    def tree(self) -> list[_UnionResult]:
+        nodes: list[_UnionResult] = [self]
+        for node in nodes:
+            nodes.extend(node.children)
+        return nodes
+
+
+class _UnionMemo:
+    """
+    Results of the Unions inside of one outermost Union.
+
+    Members of a Union are tried in order. If two members read the same nested value, each
+    level of a recursive type doubles the work, unless the second one reuses the result.
+    """
+
+    __slots__ = ("results", "live", "start")
+
+    def __init__(self) -> None:
+        self.results: dict[Any, _UnionResult] = {}
+        self.live: list[_UnionResult] = []
+        """ Results in use, that are not inside of another result """
+        self.start = 0
+        """ Index in `live` of the first result of the current Union """
+
+
+_UNION_MEMO: ContextVar[_UnionMemo | None] = ContextVar("serde_union_memo", default=None)
+
+
+def _release_union_results() -> None:
+    """
+    Called when a member of a Union fails: its nested results can be used by the next one.
+    """
+    memo = _UNION_MEMO.get()
+    if memo is not None:
+        for result in memo.live[memo.start :]:
+            for node in result.tree():
+                node.in_use = False
+        del memo.live[memo.start :]
+
+
+def _memoize_union(func: Callable[..., Any]) -> Callable[..., Any]:
+    """
+    Make the generated function of a Union reuse its results, see `_UnionMemo`.
+    """
+
+    @functools.wraps(func)
+    def wrapper(cls: Any, data: Any = None, deserialize_numbers: Any = None, **kwargs: Any) -> Any:
+        memo = _UNION_MEMO.get()
+        if memo is None:
+            token = _UNION_MEMO.set(_UnionMemo())
+            try:
+                return func(cls=cls, data=data, deserialize_numbers=deserialize_numbers, **kwargs)
+            finally:
+                _UNION_MEMO.reset(token)
+
+        outer_start = memo.start
+        if data is None or data.__class__ in (str, int, float, bool):
+            # There is nothing nested in the value, so it is cheap to read it again.
+            memo.start = len(memo.live)
+            try:
+                return func(cls=cls, data=data, deserialize_numbers=deserialize_numbers, **kwargs)
+            finally:
+                memo.start = outer_start
+
+        key = (func, id(cls), id(data), id(deserialize_numbers), kwargs.get("reuse_instances"))
+        known = memo.results.get(key)
+        if known is not None:
+            if known.error is not None:
+                raise SerdeError(known.error)
+            # The same input object can be at two places. They must not share one result.
+            nodes = known.tree()
+            if not any(node.in_use for node in nodes):
+                for node in nodes:
+                    node.in_use = True
+                memo.live.append(known)
+                return known.obj
+
+        refs = (cls, data, deserialize_numbers)
+        start = memo.start = len(memo.live)
+        try:
+            obj = func(cls=cls, data=data, deserialize_numbers=deserialize_numbers, **kwargs)
+        except SerdeError as e:
+            memo.results[key] = _UnionResult(refs, None, str(e), [])
+            raise
+        else:
+            result = _UnionResult(refs, obj, None, memo.live[start:])
+            memo.live[start:] = [result]
+            memo.results[key] = result
+            return obj
+        finally:
+            memo.start = outer_start
+
+    return wrapper
 
 
 def _exists_by_aliases(d: dict[str, str], aliases: list[str]) -> bool:
@@ -347,6 +476,10 @@ def deserialize(
         g["BeartypeCallHintParamViolation"] = BeartypeCallHintParamViolation
         g["is_bearable"] = is_bearable
         g["_Mapping"] = Mapping
+        g["_sequence"] = _sequence
+        g["_shorten"] = _shorten
+        g["_memoize_union"] = _memoize_union
+        g["_release_union_results"] = _release_union_results
         init_check = _init_check(cls) if type_check.is_strict() else None
         if init_check is not None:
             g["serde_init_cls"] = cls
@@ -646,22 +779,32 @@ _CONCRETE_TYPES: tuple[tuple[Callable[[Any], bool], type[Any]], ...] = (
 )
 
 
+def _sequence(value: Any, target: Any) -> Any:
+    """Reject inputs that would silently unpack into keys or characters."""
+    if type(value) not in (list, tuple) and isinstance(value, (str, Mapping)):
+        raise SerdeError(f"Expected a sequence for {target}, got {type(value).__name__}")
+    return value
+
+
 def _from_obj_collection(
     c: Any,
     o: Any,
     thisfunc: Callable[[Any, Any], Any],
 ) -> Any:
     if is_list(c):
+        _sequence(o, c)
         if is_bare_list(c):
             return list(o)
         return [thisfunc(type_args(c)[0], e) for e in o]
     if is_set(c):
+        _sequence(o, c)
         if is_bare_set(c):
             return set(o)
         if is_frozen_set(c):
             return frozenset(thisfunc(type_args(c)[0], e) for e in o)
         return {thisfunc(type_args(c)[0], e) for e in o}
     if is_deque(c):
+        _sequence(o, c)
         if is_bare_deque(c):
             return collections.deque(o)
         return collections.deque(thisfunc(type_args(c)[0], e) for e in o)
@@ -671,6 +814,7 @@ def _from_obj_collection(
         key = _key_func(type_args(c)[0], thisfunc)
         return collections.Counter({key(k): v for k, v in o.items()})
     if is_tuple(c):
+        _sequence(o, c)
         if is_bare_tuple(c) or is_variable_tuple(c):
             return tuple(e for e in o)
         return tuple(thisfunc(type_args(c)[i], e) for i, e in enumerate(o))
@@ -991,6 +1135,9 @@ class DeField(Field[T]):
     iterbased: bool = False
     """ Iterater based deserializer or not """
 
+    target_name: str | None = None
+    """ Field name reported by sequence errors of an inner collection, set by __getitem__ """
+
     def __getitem__(self, n: int) -> DeField[Any] | InnerField[Any]:
         """
         Get inner `Field` from current `Field`.
@@ -1015,6 +1162,7 @@ class DeField(Field[T]):
             "flatten": self.flatten,
             "parent": self.parent,
         }
+        target = self.target_name or self.name
         if (
             is_list(self.type)
             or is_set(self.type)
@@ -1022,9 +1170,11 @@ class DeField(Field[T]):
             or is_deque(self.type)
             or is_counter(self.type)
         ):
-            return InnerField(typ, "v", datavar="v", **opts)
+            return InnerField(typ, "v", datavar="v", target_name=target, **opts)
         elif is_tuple(self.type):
-            return InnerField(typ, f"{self.data}[{n}]", datavar=f"{self.data}[{n}]", **opts)
+            return InnerField(
+                typ, f"{self.data}[{n}]", datavar=f"{self.data}[{n}]", target_name=target, **opts
+            )
         else:
             # For Optional etc.
             # Preserve InnerField when unwrapping Optional inside a collection,
@@ -1037,6 +1187,7 @@ class DeField(Field[T]):
                 datavar=self.datavar,
                 index=self.index,
                 iterbased=self.iterbased,
+                target_name=target,
                 **opts,
             )
 
@@ -1147,6 +1298,8 @@ class Renderer:
     """ Disable type coercing in codegen """
     class_deserializer: ClassDeserializer | None = None
     class_name: str | None = None
+    item_count: int = 1
+    """ Number of tuple items the rendered field reads, set by `dataclass` for a flattened one """
 
     def render(self, arg: DeField[Any]) -> str:
         """
@@ -1254,9 +1407,9 @@ class Renderer:
             and not custom_deserializer_available
         ):
             # Rerender the code for default deserializer.
-            default = Renderer(
-                self.func, self.cls, None, suppress_coerce=self.suppress_coerce
-            ).render(arg)
+            renderer = Renderer(self.func, self.cls, None, suppress_coerce=self.suppress_coerce)
+            default = renderer.render(arg)
+            self.item_count = renderer.item_count
             return self.custom_class_deserializer(arg, default)
         else:
             return res
@@ -1292,6 +1445,7 @@ class Renderer:
             assert arg.datavar
             if arg.iterbased:
                 var = f"{arg.datavar}[{arg.index}:]"
+                self.item_count = getattr(arg.type, SERDE_SCOPE).de_item_count
             else:
                 var = arg.datavar
 
@@ -1340,41 +1494,57 @@ class Renderer:
             exists = f"{get} is not None"
         return f"({self.render(inner)}) if {exists} else None"
 
+    def _target(self, arg: DeField[Any]) -> str:
+        """Name of the field the value is read from, as reported by container errors."""
+        name = arg.target_name or arg.name
+        if self.cls:
+            return f"{typename(self.cls)}.{name}"
+        return name or ""
+
+    def _sequence_data(self, arg: DeField[Any]) -> str:
+        # A plain list is already a valid sequence, so the common case skips the
+        # _sequence() call; only unusual inputs pay for the check.
+        return (
+            f"({arg.data} if {arg.data}.__class__ is list"
+            f" else _sequence({arg.data}, {self._target(arg)!r}))"
+        )
+
     def list(self, arg: DeField[Any]) -> str:
         """
         Render rvalue for list.
         """
+        data = self._sequence_data(arg)
         if is_bare_list(arg.type):
-            return f"list({arg.data})"
+            return f"list({data})"
         else:
             rvalue = self.render(arg[0])
-            return self._copy_plain(rvalue, f"list({arg.data})", f"[{rvalue} for v in {arg.data}]")
+            return self._copy_plain(rvalue, f"list({data})", f"[{rvalue} for v in {data}]")
 
     def set(self, arg: DeField[Any]) -> str:
         """
         Render rvalue for set.
         """
+        data = self._sequence_data(arg)
         if is_bare_set(arg.type):
-            return f"set({arg.data})"
+            return f"set({data})"
         else:
             rvalue = self.render(arg[0])
             ctor = "frozenset" if is_frozen_set(arg.type) else "set"
-            return self._copy_plain(
-                rvalue, f"{ctor}({arg.data})", f"{ctor}({rvalue} for v in {arg.data})"
-            )
+            return self._copy_plain(rvalue, f"{ctor}({data})", f"{ctor}({rvalue} for v in {data})")
 
     def deque(self, arg: DeField[Any]) -> str:
         """
         Render rvalue for deque.
         """
+        data = self._sequence_data(arg)
         if is_bare_deque(arg.type):
-            return f"collections.deque({arg.data})"
+            return f"collections.deque({data})"
         else:
             rvalue = self.render(arg[0])
             return self._copy_plain(
                 rvalue,
-                f"collections.deque({arg.data})",
-                f"collections.deque({rvalue} for v in {arg.data})",
+                f"collections.deque({data})",
+                f"collections.deque({rvalue} for v in {data})",
             )
 
     def counter(self, arg: DeField[Any]) -> str:
@@ -1393,21 +1563,21 @@ class Renderer:
         """
         Render rvalue for tuple.
         """
+        data = self._sequence_data(arg)
         if is_bare_tuple(arg.type):
-            return f"tuple({arg.data})"
+            return f"tuple({data})"
         elif is_variable_tuple(arg.type):
             earg = arg[0]
             earg.datavar = "v"
             rvalue = self.render(earg)
-            return self._copy_plain(
-                rvalue, f"tuple({arg.data})", f"tuple({rvalue} for v in {arg.data})"
-            )
+            return self._copy_plain(rvalue, f"tuple({data})", f"tuple({rvalue} for v in {data})")
         else:
             values = []
             for i, _typ in enumerate(type_args(arg.type)):
                 inner = arg[i]
                 values.append(self.render(inner))
-            return f"({', '.join(values)},)"  # trailing , is required for single element tuples
+            # Validate once before indexing individual tuple elements.
+            return f"({data}, ({', '.join(values)},))[1]"
 
     def dict(self, arg: DeField[Any]) -> str:
         """
@@ -1584,12 +1754,27 @@ class Renderer:
             inner_cls = get_dataclass_type(inner.type)
             assert inner_cls is not None
             flattened = []
+            required = []
+            omittable = []
             for subarg in defields(inner_cls):
                 aliases = get_aliased_fields(subarg)
-                flattened.append(f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])")
+                check = f"_exists_by_aliases({arg.datavar}, [{','.join(aliases)}])"
+                flattened.append(check)
+                # to_dict may not write these fields, and their defaults fill them in.
+                skippable = subarg.skip or subarg.skip_serializing or subarg.skip_if
+                if not (skippable and subarg.supports_default()):
+                    required.append(check)
+                elif not (subarg.skip or subarg.skip_deserializing):
+                    omittable.append(check)
             # The default is used only if no key of an optional flattened dataclass is there:
             # a missing key of the others is then reported or filled in by the dataclass.
-            exists = (" or " if is_opt(arg.type) else " and ").join(flattened)
+            if is_opt(arg.type):
+                exists = " or ".join(flattened)
+            elif required:
+                exists = " and ".join(required)
+            else:
+                # Any key that is there must be read.
+                exists = " or ".join(omittable) or " and ".join(flattened)
         else:
             if arg.alias:
                 aliases = get_aliased_fields(arg)
@@ -1627,9 +1812,49 @@ def renderable(f: DeField[Any]) -> bool:
     return f.init and not (f.skip or f.skip_deserializing)
 
 
+def keyword_only_params(cls: type[Any]) -> set[str]:
+    """Names of the keyword-only parameters of `__init__`."""
+    code = getattr(inspect.unwrap(cls.__init__), "__code__", None)
+    if code is None:
+        return set()
+    return set(code.co_varnames[code.co_argcount :][: code.co_kwonlyargcount])
+
+
+def set_keyword_only(cls: type[Any], fields: list[DeField[Any]]) -> None:
+    """
+    Set `kw_only` of the fields that the generated code must pass to `__init__` by keyword:
+    keyword-only parameters, and every field after one that is not deserialized. A
+    positional argument there would go into the parameter of the skipped field.
+    """
+    kw_params = keyword_only_params(cls)
+    force_kw = False
+    for f in fields:
+        force_kw = force_kw or not renderable(f)
+        f.kw_only = force_kw or f.name in kw_params
+
+
+def _item_count(f: DeField[Any]) -> int:
+    """
+    Number of items that `to_tuple` writes for a field.
+    """
+    if f.flatten:
+        inner_cls = get_dataclass_type((f[0] if is_opt(f.type) else f).type)
+        if inner_cls is not None:
+            return cast(int, getattr(inner_cls, SERDE_SCOPE).de_item_count)
+    return 1
+
+
 jinja2_env = jinja2.Environment(
     loader=jinja2.DictLoader(
         {
+            "init_args": """
+      {% for f in fields if not f.kw_only %}
+      __{{f.name}},
+      {% endfor %}
+      {% for f in fields if f.kw_only %}
+      {{f.name}}=__{{f.name}},
+      {% endfor %}
+""",
             "iter": """
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
              variable_type_args=None, reuse_instances=None, deserialize_numbers=None):
@@ -1639,7 +1864,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% for f in fields %}
-  __{{f.name}} = {{rvalue(arg(f,loop.index-1))}}
+  __{{f.name}} = {{rvalues[loop.index0]}}
   {% endfor %}
 
   try:
@@ -1665,9 +1890,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
       return obj
   {% endif %}
     return cls(
-      {% for f in fields %}
-      __{{f.name}},
-      {% endfor %}
+      {% include "init_args" %}
     )
   except BeartypeCallHintParamViolation as e:
     raise SerdeError(e)
@@ -1682,8 +1905,8 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
 
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
-  fake_data = (data,)
-  __{{field.name}} = {{rvalue(field)}}
+  fake_data = {{fake_data}}
+  __{{field.name}} = {{rvalue}}
 
   try:
     return cls(
@@ -1710,7 +1933,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     )
 
   {% if deny_unknown_fields and not has_flatten_dict %}
-  known_fields = {{ known_fields }}
+  known_fields = {{ known_fields | set_literal }}
   unknown_fields = set((data or {}).keys()) - known_fields
   if unknown_fields:
     raise SerdeError(f'unknown fields: {unknown_fields}, expected one of {known_fields}')
@@ -1719,7 +1942,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% if has_flatten_dict %}
-  __flatten_known_fields = {{ known_fields }}
+  __flatten_known_fields = {{ known_fields | set_literal }}
   __flatten_extra = {k: v for k, v in (data or {}).items() if k not in __flatten_known_fields}
   {% endif %}
 
@@ -1731,8 +1954,8 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% if child_scope %}
   __{{f.name}}_flatten_data = _project_flattened_data(
     data,
-    {{ child_scope.de_known_fields }},
-    {{ known_fields }},
+    {{ child_scope.de_known_fields | set_literal }},
+    {{ known_fields | set_literal }},
     {{ child_scope.de_has_flatten_dict }},
     {{ has_flatten_dict }},
   )
@@ -1765,24 +1988,12 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     ):
       obj = object.__new__(cls)
       serde_raw_init(obj,
-      {% for f in fields %}
-      {%- if f.kw_only %}
-      {{f.name}}=__{{f.name}},
-      {% else %}
-      __{{f.name}},
-      {% endif -%}
-      {% endfor %}
+      {% include "init_args" %}
       )
       return obj
   {% endif %}
     return cls(
-    {% for f in fields %}
-    {% if f.kw_only %}
-    {{f.name}}=__{{f.name}},
-    {% else %}
-    __{{f.name}},
-    {% endif %}
-    {% endfor %}
+      {% include "init_args" %}
     )
   except BeartypeCallHintParamViolation as e:
     raise SerdeError(e)
@@ -1856,15 +2067,24 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     {% if is_plain_class(t) -%}
     ensure(isinstance(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
     {% else -%}
-    ensure(is_bearable(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    ensure(is_bearable(res, {{typename(t)}}),
+           {{repr("object is not of type '" + typename(t) + "'")}})
     {% endif -%}
     return res
   except Exception as e:
-    errors.append(f" Failed to deserialize into {{typename(t)}}: {e}")
+    errors.append({{repr(" Failed to deserialize into " + typename(t) + ": ")}} + _shorten(str(e)))
+    {% if memoize -%}
+    _release_union_results()
+    {% endif -%}
   {% endif -%}
   {% endfor %}
   raise SerdeError("Can not deserialize " + repr(data) + " of type " + \
-          typename(type(data)) + " into {{union_name}}.\\nReasons:\\n" + "\\n".join(errors))
+          typename(type(data)) + {{repr(" into " + union_name)}} +
+          ".\\nReasons:\\n" + "\\n".join(errors))
+{% if memoize %}
+
+{{func}} = _memoize_union({{func}})
+{% endif %}
 """,
             "literal": """
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
@@ -1872,11 +2092,24 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
              deserialize_numbers=None):
   if data in ({%- for v in literal_args -%}{{repr(v)}},{%- endfor -%}):
     return data
-  raise SerdeError("Can not deserialize " + repr(data) + " as {{literal_name}}.")
+  raise SerdeError("Can not deserialize " + repr(data) + {{repr(" as " + literal_name + ".")}})
   """,
         }
     )
 )
+
+
+def set_literal(s: set[str]) -> str:
+    """
+    Render a set of strings as a Python literal, sorted so that the generated code is the
+    same in every run (the order of a set of str depends on the hash seed).
+    """
+    if not s:
+        return "set()"
+    return "{" + ", ".join(repr(v) for v in sorted(s)) + "}"
+
+
+jinja2_env.filters["set_literal"] = set_literal
 
 
 def render_from_iter(
@@ -1895,27 +2128,59 @@ def render_from_iter(
         class_name=typename(cls),
     )
     serde_scope = getattr(cls, SERDE_SCOPE)
-    fields = list(filter(renderable, defields(cls)))
+    all_fields = defields(cls)
+    set_keyword_only(cls, all_fields)
+    fields = list(filter(renderable, all_fields))
     if serde_scope.transparent:
         field = dataclasses.replace(fields[0], alias=[], rename=None, case=None)
         field.iterbased = True
         field.index = 0
         field.data = "fake_data"
+        rvalue = renderer.render(field)
+        serde_scope.de_item_count = renderer.item_count
+        fake_data = "(data,)"
+        if renderer.item_count > 1:
+            # A flattened dataclass with several items is written as a tuple already.
+            fake_data = "data if isinstance(data, (list, tuple)) else (data,)"
         res = jinja2_env.get_template("transparent_iter").render(
             func=FROM_ITER,
             serde_scope=serde_scope,
+            fake_data=fake_data,
             field=field,
             cls_type_vars=get_type_var_names(cls),
-            rvalue=renderer.render,
+            rvalue=rvalue,
         )
     else:
+        # Read each field at its offset. A tuple that is too short for that has one item per
+        # field, e.g. (None, "a") with a single None for a flattened dataclass.
+        reads: list[tuple[str, str]] = []
+        offset = 0
+        end = 0
+        for f in all_fields:
+            if not renderable(f):
+                # to_tuple writes this field, so step over its items.
+                if not (f.skip or f.skip_serializing):
+                    offset += _item_count(f)
+                continue
+            i = len(reads)
+            renderer.item_count = 1
+            short = full = renderer.render(to_iter_arg(f, i))
+            if offset != i:
+                full = renderer.render(to_iter_arg(f, offset))
+            reads.append((short, full))
+            offset += renderer.item_count
+            end = offset
+        # A class without a field to read still takes the item that to_tuple writes.
+        serde_scope.de_item_count = offset or 1
         res = jinja2_env.get_template("iter").render(
             func=FROM_ITER,
             serde_scope=serde_scope,
             fields=fields,
             cls_type_vars=get_type_var_names(cls),
-            rvalue=renderer.render,
-            arg=to_iter_arg,
+            rvalues=[
+                full if full == short else f"({full}) if len(data) >= {end} else ({short})"
+                for short, full in reads
+            ],
             init_check=init_check and not any(f.kw_only for f in fields),
         )
 
@@ -1990,12 +2255,7 @@ def render_from_dict(
     )
     serde_scope = getattr(cls, SERDE_SCOPE)
     all_fields = defields(cls)
-    force_kw = False
-    for field in all_fields:
-        if not renderable(field):
-            force_kw = True
-        if force_kw:
-            field.kw_only = True
+    set_keyword_only(cls, all_fields)
     fields = list(filter(renderable, all_fields))
     if serde_scope.transparent:
         field = dataclasses.replace(fields[0], alias=[], rename="__serde_transparent__", case=None)
@@ -2109,7 +2369,72 @@ def render_union_func(
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
+        repr=repr,
+        memoize=_reads_value_twice(union_args, tagging),
     )
+
+
+def _reads_value_twice(union_args: Sequence[Any], tagging: Tagging) -> bool:
+    """
+    Test if two members of a Union can deserialize the same value, and the value can have
+    another Union inside. Only then the work can grow exponentially.
+
+    At most one of the tagged members reads the value, because their tags are different.
+    """
+    tagged = [not tagging.is_untagged() and tagging.is_taggable(t) for t in union_args]
+    others = [t for t, tag in zip(union_args, tagged, strict=True) if not tag and not _is_leaf(t)]
+    if any(tagged) + len(others) < 2:
+        return False
+    seen: list[Any] = []
+    return any(_may_have_union(t, seen) for t in union_args)
+
+
+def _is_leaf(t: Any) -> bool:
+    """
+    Test if a value of the type has no nested values that are deserialized.
+    """
+    return bool(
+        is_primitive(t)
+        or is_none(t)
+        or is_enum(t)
+        or is_literal(t)
+        or is_datetime(t)
+        or is_str_serializable(t)
+        or is_any(t)
+        or is_ellipsis(t)
+    )
+
+
+_CONTAINER_CHECKS = (is_opt, is_list, is_set, is_deque, is_counter, is_tuple, is_dict)
+
+
+def _may_have_union(t: Any, seen: list[Any]) -> bool:
+    """
+    Test if a Union other than Optional can be inside of the type. True if not sure.
+    """
+    if _is_leaf(t) or t in seen:
+        return False
+    seen.append(t)
+    if typing.get_origin(t) is typing.Annotated:
+        return _may_have_union(typing.get_args(t)[0], seen)
+    if is_pep695_type_alias(t) or is_new_type_container(t):
+        return _may_have_union(unwrap_type_alias(t), seen)
+    if is_union(t) and not is_opt(t):
+        return True
+    if isinstance(t, TypeVar):
+        # The type arguments are checked where they are given.
+        return False
+    inner_cls = get_dataclass_type(t)
+    if inner_cls is not None:
+        try:
+            inner = [f.type for f in dataclass_fields(inner_cls)]
+        except SerdeError:
+            return True
+    elif any(is_type(t) for is_type in _CONTAINER_CHECKS):
+        inner = []
+    else:
+        return True
+    return any(_may_have_union(arg, seen) for arg in [*inner, *get_args(t)])
 
 
 def render_literal_func(
