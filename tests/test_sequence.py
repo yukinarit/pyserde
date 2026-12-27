@@ -1,13 +1,13 @@
 import json
-from collections import UserDict, deque
+from collections import Counter, UserDict, deque
 from collections.abc import Callable, MutableSequence, Sequence
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Optional, TypeVar
 
 import msgpack
 import pytest
 
-from serde import SerdeError, disabled, serde, strict, to_dict
-from serde.de import from_dict
+from serde import SerdeError, disabled, field, serde, strict, to_dict
+from serde.de import from_dict, from_tuple
 from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack
 from tests.common import (
@@ -121,15 +121,15 @@ def test_inner_sequence_error_names_inner_field(options: dict[str, Any]) -> None
         [["a"]], {"k": ["a"]}, {frozenset({"a"})}, ("a", ["b"])
     )
 
-    for field, value in [
+    for name, value in [
         ("items", [["a"], "b"]),
         ("items", {"a": ["b"]}),
         ("lookup", {"k": "b"}),
         ("outer", [{frozenset({"a"})}, "b"]),
         ("pair", ["a", "b"]),
     ]:
-        data = {**valid, field: value}
-        with pytest.raises(SerdeError, match=rf"Nested\.{field}"):
+        data = {**valid, name: value}
+        with pytest.raises(SerdeError, match=rf"Nested\.{name}"):
             from_dict(Nested, data)
 
     with pytest.raises(SerdeError, match=r"Nested\.lookup"):
@@ -189,3 +189,85 @@ def test_sequence_all_formats(se: Callable[..., Any], de: Callable[..., Any]) ->
 
     foo = Foo(["a"], {1}, frozenset({"b"}), deque(["c"]), ("d",))
     assert_roundtrip(foo, se, de)
+
+
+def test_counter_field_still_takes_mapping() -> None:
+    """Counter is a mapping container: the sequence guard must not reject its input."""
+
+    @serde
+    class Foo:
+        counts: Counter[str]
+        nested: list[Counter[str]]
+
+    foo = Foo(Counter({"a": 2}), [Counter({"b": 1})])
+    assert from_dict(Foo, {"counts": {"a": 2}, "nested": [{"b": 1}]}) == foo
+    assert from_json(Foo, '{"counts": {"a": 2}, "nested": [{"b": 1}]}') == foo
+
+
+def test_from_tuple_sequence_rejects_str_and_mapping() -> None:
+    @serde
+    class Foo:
+        xs: list[str]
+        st: set[str]
+        dq: deque[str]
+        tp: tuple[str, ...]
+
+    values = (["a"], ["b"], deque(["c"]), ["d"])
+    assert from_tuple(Foo, values) == Foo(["a"], {"b"}, deque(["c"]), ("d",))
+    for bad in ("ab", {"a": 1}):
+        for i, name in enumerate(("xs", "st", "dq", "tp")):
+            data: list[Any] = list(values)
+            data[i] = bad
+            with pytest.raises(SerdeError, match=rf"Foo\.{name}"):
+                from_tuple(Foo, tuple(data))
+
+
+def test_flatten_sequence_error_names_inner_field() -> None:
+    @serde
+    class Inner:
+        xs: list[str]
+
+    @serde
+    class Outer:
+        inner: Inner = field(flatten=True)
+
+    assert from_dict(Outer, {"xs": ["a"]}) == Outer(Inner(["a"]))
+    with pytest.raises(SerdeError, match=r"Inner\.xs"):
+        from_dict(Outer, {"xs": "ab"})
+    with pytest.raises(SerdeError, match=r"Inner\.xs"):
+        from_json(Outer, '{"xs": "ab"}')
+
+
+def test_sequence_error_uses_field_name_with_naming_case() -> None:
+    @serde(rename_all="camelcase")
+    class R:
+        my_items: list[list[str]]
+
+    assert from_dict(R, {"myItems": [["a"]]}) == R([["a"]])
+    # The outer field and its inner elements report the Python field name.
+    with pytest.raises(SerdeError, match=r"R\.my_items"):
+        from_dict(R, {"myItems": "ab"})
+    with pytest.raises(SerdeError, match=r"R\.my_items"):
+        from_dict(R, {"myItems": ["ab"]})
+    with pytest.raises(SerdeError, match=r"R\.my_items"):
+        from_json(R, '{"myItems": ["ab"]}')
+
+
+def test_sequence_error_uses_field_name_not_alias() -> None:
+    @serde
+    class R:
+        xs: list[str] = field(alias=["xs_alias"])  # type: ignore
+
+    assert from_dict(R, {"xs_alias": ["a"]}) == R(["a"])
+    with pytest.raises(SerdeError, match=r"R\.xs"):
+        from_dict(R, {"xs": "ab"})
+
+
+def test_nested_optional_sequence_rejects_str() -> None:
+    @serde
+    class Foo:
+        opt_in: list[Optional[list[str]]]
+
+    assert from_dict(Foo, {"opt_in": [["a"], None]}) == Foo([["a"], None])
+    with pytest.raises(SerdeError, match=r"Foo\.opt_in"):
+        from_dict(Foo, {"opt_in": ["ab"]})

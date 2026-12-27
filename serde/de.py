@@ -1470,7 +1470,12 @@ class Renderer:
         return name or ""
 
     def _sequence_data(self, arg: DeField[Any]) -> str:
-        return f"_sequence({arg.data}, {self._target(arg)!r})"
+        # A plain list is already a valid sequence, so the common case skips the
+        # _sequence() call; only unusual inputs pay for the check.
+        return (
+            f"({arg.data} if {arg.data}.__class__ is list"
+            f" else _sequence({arg.data}, {self._target(arg)!r}))"
+        )
 
     def list(self, arg: DeField[Any]) -> str:
         """
