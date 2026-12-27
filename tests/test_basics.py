@@ -1108,6 +1108,38 @@ def test_inheritance(se: Any, de: Any) -> None:
     assert derived == de(Derived, se(derived))
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_plain_dataclass_subclass_of_serde_class(se: Any, de: Any) -> None:
+    from dataclasses import dataclass
+
+    @serde.serde
+    class Base:
+        a: int
+
+    @dataclass
+    class Derived(Base):
+        b: int = 2
+
+    @serde.serde
+    class Holder:
+        d: Derived
+        ds: list[Derived]
+        od: Derived | None = None
+
+    derived = Derived(1, 3)
+    assert serde.to_dict(derived) == {"a": 1, "b": 3}
+    assert derived == de(Derived, se(derived))
+    assert [derived] == serde.from_dict(list[Derived], serde.to_dict([derived]))
+
+    holder = Holder(derived, [derived], derived)
+    assert holder == de(Holder, se(holder))
+
+    # The base class still uses its own generated code.
+    base = Base(1)
+    assert serde.to_dict(base) == {"a": 1}
+    assert base == de(Base, se(base))
+
+
 @pytest.mark.parametrize("se,de", format_msgpack)
 def test_duplicate_decorators(se: Any, de: Any) -> None:
     from dataclasses import dataclass
@@ -1952,3 +1984,66 @@ def test_to_dict_literal_and_field_paths() -> None:
         "rest": None,
     }
     assert serde.to_dict(Box[Inner](Inner(1, None)), skip_none=True) == {"value": {"innerValue": 1}}
+
+
+def test_toml_and_yaml_native_datetime() -> None:
+    # TOML and YAML parse unquoted dates and times into datetime objects.
+    @serde.serde
+    class Event:
+        day: datetime.date
+        at: datetime.datetime
+        time: datetime.time
+        until: Optional[datetime.date] = None
+        days: list[datetime.date] = serde.field(default_factory=list)
+
+    expected = Event(
+        datetime.date(2024, 1, 2),
+        datetime.datetime(2024, 1, 2, 3, 4, 5),
+        datetime.time(3, 4, 5),
+        datetime.date(2024, 1, 3),
+        [datetime.date(2024, 1, 4)],
+    )
+    toml = """
+day = 2024-01-02
+at = 2024-01-02T03:04:05
+time = 03:04:05
+until = 2024-01-03
+days = [2024-01-04]
+"""
+    assert serde.toml.from_toml(Event, toml) == expected
+
+    yaml = """
+day: 2024-01-02
+at: 2024-01-02 03:04:05
+time: "03:04:05"
+until: 2024-01-03
+days: [2024-01-04]
+"""
+    assert serde.yaml.from_yaml(Event, yaml) == expected
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+def test_set_in_class_in_generic_field(se: Any, de: Any) -> None:
+    # The type of `v` is not known when the code is generated, so its value is serialized
+    # by to_obj. It has to convert sets to lists like the rest of the object.
+    V = TypeVar("V")
+
+    @serde.serde
+    class Foo:
+        s: set[int]
+        o: Optional[int] = None
+
+    @serde.serde
+    class Box(Generic[V]):
+        v: V
+
+    @serde.serde
+    class AnyBox:
+        v: Any
+
+    s = se(Box[Foo](Foo({1, 2}, 3)))
+    assert de(Box[Foo], s) == Box(Foo({1, 2}, 3))
+    v = de(AnyBox, se(AnyBox(Foo({1}, 3)), convert_sets=True)).v
+    assert isinstance(v["s"], (list, tuple))  # from_msgpack returns tuples
+    assert list(v["s"]) == [1]
+    assert serde.to_dict(AnyBox(Foo({1}, 3)), convert_sets=False) == {"v": {"s": {1}, "o": 3}}
