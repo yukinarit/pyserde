@@ -1,6 +1,11 @@
-from collections.abc import Sequence, MutableSequence
+import json
+from collections import UserDict, deque
+from collections.abc import MutableSequence, Sequence
+from typing import Any
 
-from serde import serde, to_dict
+import pytest
+
+from serde import SerdeError, serde, strict, to_dict
 from serde.de import from_dict
 from serde.json import from_json, to_json
 
@@ -42,3 +47,33 @@ def test_mutablesequence_field_roundtrip() -> None:
     assert to_json(foo) == '{"xs":[1,2,3]}'
     foo3 = from_json(Foo, '{"xs":[1,2,3]}')
     assert foo3.xs == [1, 2, 3]
+
+
+@pytest.mark.parametrize("field", ["seq", "tup", "items"])
+@pytest.mark.parametrize("options", [{}, {"type_check": strict}])
+def test_invalid_sequence_field(field: str, options: dict[str, Any]) -> None:
+    @serde(**options)
+    class Foo:
+        seq: Sequence[str]
+        tup: tuple[str, ...]
+        items: list[str]
+
+    valid = {"seq": ("a",), "tup": ["a"], "items": ("a",)}
+    assert from_dict(Foo, valid) == Foo(["a"], ("a",), ["a"])
+    for value in ({"a": 1}, "abc"):
+        data = {**valid, field: value}
+        with pytest.raises(SerdeError, match=rf"Foo\.{field}"):
+            from_dict(Foo, data)
+        with pytest.raises(SerdeError, match=rf"Foo\.{field}"):
+            from_json(Foo, json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    "typ",
+    [Sequence[str], list[str], tuple[str, ...], tuple[str], set[str], frozenset[str], deque[str]],
+)
+def test_sequence_input(typ: Any) -> None:
+    for value in (UserDict({"a": 1}), "a", b"a"):
+        with pytest.raises(SerdeError):
+            from_dict(typ, value)
+    assert list(from_json(typ, '["a"]')) == ["a"]

@@ -116,22 +116,25 @@ def test_render_annotated_backport_alias(typ: Any, metadata: Any) -> None:
 
 def test_render_list() -> None:
     rendered = Renderer("foo").render(DeField(list[int], "l", datavar="data"))
-    assert rendered == '[coerce_object("None", "v", int, v) for v in data["l"]]'
+    assert rendered == '[coerce_object("None", "v", int, v) for v in _sequence(data["l"], \'l\')]'
 
     rendered = Renderer("foo").render(DeField(list[list[int]], "l", datavar="data"))
-    assert rendered == '[[coerce_object("None", "v", int, v) for v in v] for v in data["l"]]'
+    assert (
+        rendered == '[[coerce_object("None", "v", int, v) for v in _sequence(v, \'v\')]'
+        " for v in _sequence(data[\"l\"], 'l')]"
+    )
 
     rendered = Renderer("foo").render(DeField(Sequence[int], "l", datavar="data"))
-    assert rendered == '[coerce_object("None", "v", int, v) for v in data["l"]]'
+    assert rendered == '[coerce_object("None", "v", int, v) for v in _sequence(data["l"], \'l\')]'
 
     rendered = Renderer("foo").render(DeField(Sequence, "l", datavar="data"))
-    assert rendered == 'list(data["l"])'
+    assert rendered == "list(_sequence(data[\"l\"], 'l'))"
 
     rendered = Renderer("foo").render(DeField(MutableSequence[int], "l", datavar="data"))
-    assert rendered == '[coerce_object("None", "v", int, v) for v in data["l"]]'
+    assert rendered == '[coerce_object("None", "v", int, v) for v in _sequence(data["l"], \'l\')]'
 
     rendered = Renderer("foo").render(DeField(MutableSequence, "l", datavar="data"))
-    assert rendered == 'list(data["l"])'
+    assert rendered == "list(_sequence(data[\"l\"], 'l'))"
 
 
 def test_render_tuple() -> None:
@@ -142,17 +145,27 @@ def test_render_tuple() -> None:
     rendered = Renderer("foo").render(DeField(tuple[str, int, list[int], Foo], "d", datavar="data"))
     rendered_str = 'coerce_object("None", "data[\\"d\\"][0]", str, data["d"][0])'
     rendered_int = 'coerce_object("None", "data[\\"d\\"][1]", int, data["d"][1])'
-    rendered_lst = '[coerce_object("None", "v", int, v) for v in data["d"][2]]'
+    rendered_lst = (
+        '[coerce_object("None", "v", int, v) for v in _sequence(data["d"][2], \'data["d"][2]\')]'
+    )
     rendered_foo = f"Foo.__serde__.funcs['foo'](data=data[\"d\"][3], {kwargs})"
-    assert rendered == f"({rendered_str}, {rendered_int}, {rendered_lst}, {rendered_foo},)"
+    assert (
+        rendered == f"""(_sequence(data["d"], 'd'), """
+        f"({rendered_str}, {rendered_int}, {rendered_lst}, {rendered_foo},))[1]"
+    )
 
     field = DeField(tuple[str, int, list[int], Foo], "d", datavar="data", index=0, iterbased=True)
     rendered = Renderer("foo").render(field)
     rendered_str = 'coerce_object("None", "data[0][0]", str, data[0][0])'
     rendered_int = 'coerce_object("None", "data[0][1]", int, data[0][1])'
-    rendered_lst = '[coerce_object("None", "v", int, v) for v in data[0][2]]'
+    rendered_lst = (
+        '[coerce_object("None", "v", int, v) for v in _sequence(data[0][2], \'data[0][2]\')]'
+    )
     rendered_foo = f"Foo.__serde__.funcs['foo'](data=data[0][3], {kwargs})"
-    assert rendered == f"({rendered_str}, {rendered_int}, {rendered_lst}, {rendered_foo},)"
+    assert (
+        rendered == f"""(_sequence(data[0], 'd'), """
+        f"({rendered_str}, {rendered_int}, {rendered_lst}, {rendered_foo},))[1]"
+    )
 
 
 def test_render_dict() -> None:
@@ -168,7 +181,7 @@ def test_render_dict() -> None:
 
     rendered = Renderer("foo").render(DeField(dict[Foo, list[Foo]], "f", datavar="data"))
     rendered_key = f"Foo.__serde__.funcs['foo'](data=k, {kwargs})"
-    rendered_val = f"[Foo.__serde__.funcs['foo'](data=v, {kwargs}) for v in v]"
+    rendered_val = f"[Foo.__serde__.funcs['foo'](data=v, {kwargs}) for v in _sequence(v, 'v')]"
 
     assert rendered == f'{{{rendered_key}: {rendered_val} for k, v in data["f"].items()}}'
 
@@ -177,10 +190,15 @@ def test_render_set() -> None:
     from typing import Set
 
     rendered = Renderer("foo").render(DeField(Set[int], "l", datavar="data"))
-    assert rendered == 'set(coerce_object("None", "v", int, v) for v in data["l"])'
+    assert (
+        rendered == 'set(coerce_object("None", "v", int, v) for v in _sequence(data["l"], \'l\'))'
+    )
 
     rendered = Renderer("foo").render(DeField(Set[Set[int]], "l", datavar="data"))
-    assert rendered == 'set(set(coerce_object("None", "v", int, v) for v in v) for v in data["l"])'
+    assert (
+        rendered == 'set(set(coerce_object("None", "v", int, v) for v in _sequence(v, \'v\'))'
+        " for v in _sequence(data[\"l\"], 'l'))"
+    )
 
 
 def test_render_opt() -> None:
@@ -191,12 +209,12 @@ def test_render_opt() -> None:
     assert rendered == rendered_opt
 
     rendered = Renderer("foo").render(DeField(Optional[list[int]], "o", datavar="data"))  # type: ignore
-    rendered_lst = '[coerce_object("None", "v", int, v) for v in data["o"]]'
+    rendered_lst = '[coerce_object("None", "v", int, v) for v in _sequence(data["o"], \'o\')]'
     rendered_opt = f'({rendered_lst}) if data.get("o") is not None else None'
     assert rendered == rendered_opt
 
     rendered = Renderer("foo").render(DeField(Optional[list[int]], "o", datavar="data"))  # type: ignore
-    rendered_lst = '[coerce_object("None", "v", int, v) for v in data["o"]]'
+    rendered_lst = '[coerce_object("None", "v", int, v) for v in _sequence(data["o"], \'o\')]'
     rendered_opt = f'({rendered_lst}) if data.get("o") is not None else None'
     assert rendered == rendered_opt
 
@@ -401,21 +419,25 @@ def test_render_container_of_plain_values() -> None:
     def render(typ: Any) -> str:
         return renderer.render(DeField(typ, "x", datavar="data"))
 
-    assert render(list[int]) == 'list(data["x"])'
-    assert render(set[str]) == 'set(data["x"])'
-    assert render(frozenset[int]) == 'frozenset(data["x"])'
-    assert render(deque[int]) == 'collections.deque(data["x"])'
-    assert render(tuple[int, ...]) == 'tuple(data["x"])'
+    assert render(list[int]) == "list(_sequence(data[\"x\"], 'x'))"
+    assert render(set[str]) == "set(_sequence(data[\"x\"], 'x'))"
+    assert render(frozenset[int]) == "frozenset(_sequence(data[\"x\"], 'x'))"
+    assert render(deque[int]) == "collections.deque(_sequence(data[\"x\"], 'x'))"
+    assert render(tuple[int, ...]) == "tuple(_sequence(data[\"x\"], 'x'))"
     assert render(dict[str, int]) == 'dict(data["x"].items())'
-    assert render(dict[str, list[int]]) == '{k: list(v) for k, v in data["x"].items()}'
+    assert (
+        render(dict[str, list[int]])
+        == "{k: list(_sequence(v, 'v')) for k, v in data[\"x\"].items()}"
+    )
     assert render(list[float]) == (
-        '([deserialize_numbers(v) if deserialize_numbers else v for v in data["x"]] '
-        'if deserialize_numbers else list(data["x"]))'
+        "([deserialize_numbers(v) if deserialize_numbers else v"
+        " for v in _sequence(data[\"x\"], 'x')] "
+        "if deserialize_numbers else list(_sequence(data[\"x\"], 'x')))"
     )
 
     # The coerce type check converts each value.
     rendered = Renderer("foo").render(DeField(list[int], "x", datavar="data"))
-    assert rendered == '[coerce_object("None", "v", int, v) for v in data["x"]]'
+    assert rendered == '[coerce_object("None", "v", int, v) for v in _sequence(data["x"], \'x\')]'
 
 
 def test_container_of_plain_values() -> None:
