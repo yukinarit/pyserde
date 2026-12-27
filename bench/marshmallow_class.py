@@ -7,6 +7,9 @@ classes needs a field that marshmallow does not have, so "class-union" is not ru
 `Str` or `Int` with a `OneOf` validator.
 """
 
+# marshmallow is not installed when the type checkers run, so its classes are `Any`.
+# mypy: allow-subclassing-any
+
 import json
 from collections import deque
 from functools import partial

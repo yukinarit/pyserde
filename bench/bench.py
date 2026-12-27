@@ -89,7 +89,7 @@ class Bencher:
             try:
                 import matplotlib.pyplot as plt
                 import numpy as np
-                import seaborn as sns  # type: ignore[import]
+                import seaborn as sns  # pyright: ignore[reportMissingModuleSource]
 
                 x = np.array(list(self.ops))
                 y = np.array(list(self.ops.values()))

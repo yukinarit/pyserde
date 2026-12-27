@@ -13,6 +13,9 @@ for example `define(serde)` for pyserde or `define(base=(BaseModel,))` for pydan
 # and bench.py checks that `define` makes exactly those classes.
 # pyright: reportPossiblyUnboundVariable=false
 
+# mypy does not support `class C(*base)` and reports each one as an invalid base class.
+# mypy: disable-error-code="misc"
+
 from collections import deque
 from collections.abc import Callable
 from datetime import date, datetime
@@ -267,7 +270,7 @@ def define(
         if generic_subclass:
 
             @deco
-            class ItemPage(Page[Item]):  # type: ignore[no-redef,valid-type,misc]
+            class ItemPage(Page[Item]):  # type: ignore[no-redef]
                 pass
 
     defined = locals()

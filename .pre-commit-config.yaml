@@ -1,5 +1,5 @@
 exclude: '.git|.tox'
-files: 'serde/|tests/|examples/|bench/bench.py|bench/compare.py'
+files: 'serde/|tests/|examples/|bench/'
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -31,4 +31,4 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
-        args: [serde]
+        args: [serde, bench]
