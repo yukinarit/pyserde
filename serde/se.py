@@ -1001,13 +1001,19 @@ def _render_flattened_skip_if(
     if cls is None:
         return []
 
+    # Each flattened class owns its rename_all setting. The regular flatten renderer
+    # creates a renderer for the class it is entering, so conditional assignments must
+    # do the same at every nesting level.
+    child_lrenderer = LRenderer(
+        getattr(cls, SERDE_SCOPE).se_rename_all, lrenderer.serialize_class_var
+    )
     lines: list[str] = []
     for f in sefields(cls, lrenderer.serialize_class_var):
         f.parent = inner
         if f.skip or f.skip_serializing:
             continue
-        lvalue = lrenderer.render(f)
-        nested = _render_flattened_skip_if(f, lrenderer, renderer)
+        lvalue = child_lrenderer.render(f)
+        nested = _render_flattened_skip_if(f, child_lrenderer, renderer)
         if f.skip_if and lvalue and lvalue != "__FLATTEN_DICT__":
             lines.append(f"subres = {renderer.render(f)}")
             lines.append(f"if not {_flattened_skip_if_name(inner.varname, f)}(subres):")

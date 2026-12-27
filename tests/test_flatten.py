@@ -962,6 +962,40 @@ def test_flatten_inner_rename_all(se: Any, de: Any) -> None:
     assert de(Top, se(top)) == top
 
 
+def test_flatten_skip_if_uses_inner_rename_all_at_each_level() -> None:
+    @serde(rename_all="pascalcase")
+    class Leaf:
+        value_id: int = field(default=0, skip_if_default=True)
+        enabled_flag: bool = field(default=False, skip_if_false=True)
+        custom_value: int = field(default=0, skip_if=lambda value: value == 0)
+
+    @serde(rename_all="camelcase")
+    class Mid:
+        leaf: Leaf = field(flatten=True, default_factory=Leaf)
+
+    @serde(rename_all="snakecase", deny_unknown_fields=True)
+    class Outer:
+        mid: Mid = field(flatten=True, default_factory=Mid)
+
+    # Every conditional field is omitted at its default value, while the empty
+    # flattened object still round-trips through the outer default factory.
+    empty = Outer()
+    assert to_dict(empty) == {}
+    assert from_dict(Outer, {}) == empty
+
+    # Non-default values must use the Leaf class's PascalCase keys at both
+    # flattening levels, then deserialize back to the same nested object.
+    value = Outer(Mid(Leaf(value_id=7, enabled_flag=True, custom_value=9)))
+    encoded = to_dict(value)
+    assert encoded == {"ValueId": 7, "EnabledFlag": True, "CustomValue": 9}
+    assert from_dict(Outer, encoded) == value
+
+    # The outer deny_unknown_fields check must know the keys contributed by the
+    # nested Leaf, and must reject an unrelated key.
+    with pytest.raises(SerdeError):
+        from_dict(Outer, {"ValueId": 7, "Unexpected": 1})
+
+
 @pytest.mark.parametrize("se,de", all_formats)
 def test_flatten_generic_undecorated_literal(se: Any, de: Any) -> None:
     T = TypeVar("T")
