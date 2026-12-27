@@ -745,8 +745,8 @@ def _key_func(key_type: Any, thisfunc: Callable[[Any, Any], Any]) -> Callable[[A
 
 
 def _sequence(value: Any, target: Any) -> Any:
-    """Reject inputs that would silently unpack into keys, characters or bytes."""
-    if type(value) not in (list, tuple) and isinstance(value, (str, bytes, Mapping)):
+    """Reject inputs that would silently unpack into keys or characters."""
+    if type(value) not in (list, tuple) and isinstance(value, (str, Mapping)):
         raise SerdeError(f"Expected a sequence for {target}, got {type(value).__name__}")
     return value
 
@@ -1103,6 +1103,9 @@ class DeField(Field[T]):
     iterbased: bool = False
     """ Iterater based deserializer or not """
 
+    target_name: str | None = None
+    """ Field name reported by sequence errors of an inner collection, set by __getitem__ """
+
     def __getitem__(self, n: int) -> DeField[Any] | InnerField[Any]:
         """
         Get inner `Field` from current `Field`.
@@ -1127,6 +1130,7 @@ class DeField(Field[T]):
             "flatten": self.flatten,
             "parent": self.parent,
         }
+        target = self.target_name or self.name
         if (
             is_list(self.type)
             or is_set(self.type)
@@ -1134,9 +1138,11 @@ class DeField(Field[T]):
             or is_deque(self.type)
             or is_counter(self.type)
         ):
-            return InnerField(typ, "v", datavar="v", **opts)
+            return InnerField(typ, "v", datavar="v", target_name=target, **opts)
         elif is_tuple(self.type):
-            return InnerField(typ, f"{self.data}[{n}]", datavar=f"{self.data}[{n}]", **opts)
+            return InnerField(
+                typ, f"{self.data}[{n}]", datavar=f"{self.data}[{n}]", target_name=target, **opts
+            )
         else:
             # For Optional etc.
             # Preserve InnerField when unwrapping Optional inside a collection,
@@ -1149,6 +1155,7 @@ class DeField(Field[T]):
                 datavar=self.datavar,
                 index=self.index,
                 iterbased=self.iterbased,
+                target_name=target,
                 **opts,
             )
 
@@ -1455,9 +1462,15 @@ class Renderer:
             exists = f"{get} is not None"
         return f"({self.render(inner)}) if {exists} else None"
 
+    def _target(self, arg: DeField[Any]) -> str:
+        """Name of the field the value is read from, as reported by container errors."""
+        name = arg.target_name or arg.name
+        if self.cls:
+            return f"{typename(self.cls)}.{name}"
+        return name or ""
+
     def _sequence_data(self, arg: DeField[Any]) -> str:
-        target = f"{typename(self.cls)}.{arg.name}" if self.cls else arg.name
-        return f"_sequence({arg.data}, {target!r})"
+        return f"_sequence({arg.data}, {self._target(arg)!r})"
 
     def list(self, arg: DeField[Any]) -> str:
         """

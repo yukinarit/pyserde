@@ -120,7 +120,7 @@ def test_render_list() -> None:
 
     rendered = Renderer("foo").render(DeField(list[list[int]], "l", datavar="data"))
     assert (
-        rendered == '[[coerce_object("None", "v", int, v) for v in _sequence(v, \'v\')]'
+        rendered == '[[coerce_object("None", "v", int, v) for v in _sequence(v, \'l\')]'
         " for v in _sequence(data[\"l\"], 'l')]"
     )
 
@@ -145,9 +145,7 @@ def test_render_tuple() -> None:
     rendered = Renderer("foo").render(DeField(tuple[str, int, list[int], Foo], "d", datavar="data"))
     rendered_str = 'coerce_object("None", "data[\\"d\\"][0]", str, data["d"][0])'
     rendered_int = 'coerce_object("None", "data[\\"d\\"][1]", int, data["d"][1])'
-    rendered_lst = (
-        '[coerce_object("None", "v", int, v) for v in _sequence(data["d"][2], \'data["d"][2]\')]'
-    )
+    rendered_lst = '[coerce_object("None", "v", int, v) for v in _sequence(data["d"][2], \'d\')]'
     rendered_foo = f"Foo.__serde__.funcs['foo'](data=data[\"d\"][3], {kwargs})"
     assert (
         rendered == f"""(_sequence(data["d"], 'd'), """
@@ -158,9 +156,7 @@ def test_render_tuple() -> None:
     rendered = Renderer("foo").render(field)
     rendered_str = 'coerce_object("None", "data[0][0]", str, data[0][0])'
     rendered_int = 'coerce_object("None", "data[0][1]", int, data[0][1])'
-    rendered_lst = (
-        '[coerce_object("None", "v", int, v) for v in _sequence(data[0][2], \'data[0][2]\')]'
-    )
+    rendered_lst = '[coerce_object("None", "v", int, v) for v in _sequence(data[0][2], \'d\')]'
     rendered_foo = f"Foo.__serde__.funcs['foo'](data=data[0][3], {kwargs})"
     assert (
         rendered == f"""(_sequence(data[0], 'd'), """
@@ -181,7 +177,7 @@ def test_render_dict() -> None:
 
     rendered = Renderer("foo").render(DeField(dict[Foo, list[Foo]], "f", datavar="data"))
     rendered_key = f"Foo.__serde__.funcs['foo'](data=k, {kwargs})"
-    rendered_val = f"[Foo.__serde__.funcs['foo'](data=v, {kwargs}) for v in _sequence(v, 'v')]"
+    rendered_val = f"[Foo.__serde__.funcs['foo'](data=v, {kwargs}) for v in _sequence(v, 'f')]"
 
     assert rendered == f'{{{rendered_key}: {rendered_val} for k, v in data["f"].items()}}'
 
@@ -196,7 +192,7 @@ def test_render_set() -> None:
 
     rendered = Renderer("foo").render(DeField(Set[Set[int]], "l", datavar="data"))
     assert (
-        rendered == 'set(set(coerce_object("None", "v", int, v) for v in _sequence(v, \'v\'))'
+        rendered == 'set(set(coerce_object("None", "v", int, v) for v in _sequence(v, \'l\'))'
         " for v in _sequence(data[\"l\"], 'l'))"
     )
 
@@ -427,7 +423,7 @@ def test_render_container_of_plain_values() -> None:
     assert render(dict[str, int]) == 'dict(data["x"].items())'
     assert (
         render(dict[str, list[int]])
-        == "{k: list(_sequence(v, 'v')) for k, v in data[\"x\"].items()}"
+        == "{k: list(_sequence(v, 'x')) for k, v in data[\"x\"].items()}"
     )
     assert render(list[float]) == (
         "([deserialize_numbers(v) if deserialize_numbers else v"
