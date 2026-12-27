@@ -476,6 +476,7 @@ def deserialize(
         g["BeartypeCallHintParamViolation"] = BeartypeCallHintParamViolation
         g["is_bearable"] = is_bearable
         g["_Mapping"] = Mapping
+        g["_sequence"] = _sequence
         g["_shorten"] = _shorten
         g["_memoize_union"] = _memoize_union
         g["_release_union_results"] = _release_union_results
@@ -743,22 +744,32 @@ def _key_func(key_type: Any, thisfunc: Callable[[Any, Any], Any]) -> Callable[[A
     return functools.partial(thisfunc, key_type)
 
 
+def _sequence(value: Any, target: Any) -> Any:
+    """Reject inputs that would silently unpack into keys or characters."""
+    if type(value) not in (list, tuple) and isinstance(value, (str, Mapping)):
+        raise SerdeError(f"Expected a sequence for {target}, got {type(value).__name__}")
+    return value
+
+
 def _from_obj_collection(
     c: Any,
     o: Any,
     thisfunc: Callable[[Any, Any], Any],
 ) -> Any:
     if is_list(c):
+        _sequence(o, c)
         if is_bare_list(c):
             return list(o)
         return [thisfunc(type_args(c)[0], e) for e in o]
     if is_set(c):
+        _sequence(o, c)
         if is_bare_set(c):
             return set(o)
         if is_frozen_set(c):
             return frozenset(thisfunc(type_args(c)[0], e) for e in o)
         return {thisfunc(type_args(c)[0], e) for e in o}
     if is_deque(c):
+        _sequence(o, c)
         if is_bare_deque(c):
             return collections.deque(o)
         return collections.deque(thisfunc(type_args(c)[0], e) for e in o)
@@ -768,6 +779,7 @@ def _from_obj_collection(
         key = _key_func(type_args(c)[0], thisfunc)
         return collections.Counter({key(k): v for k, v in o.items()})
     if is_tuple(c):
+        _sequence(o, c)
         if is_bare_tuple(c) or is_variable_tuple(c):
             return tuple(e for e in o)
         return tuple(thisfunc(type_args(c)[i], e) for i, e in enumerate(o))
@@ -1091,6 +1103,9 @@ class DeField(Field[T]):
     iterbased: bool = False
     """ Iterater based deserializer or not """
 
+    target_name: str | None = None
+    """ Field name reported by sequence errors of an inner collection, set by __getitem__ """
+
     def __getitem__(self, n: int) -> DeField[Any] | InnerField[Any]:
         """
         Get inner `Field` from current `Field`.
@@ -1115,6 +1130,7 @@ class DeField(Field[T]):
             "flatten": self.flatten,
             "parent": self.parent,
         }
+        target = self.target_name or self.name
         if (
             is_list(self.type)
             or is_set(self.type)
@@ -1122,9 +1138,11 @@ class DeField(Field[T]):
             or is_deque(self.type)
             or is_counter(self.type)
         ):
-            return InnerField(typ, "v", datavar="v", **opts)
+            return InnerField(typ, "v", datavar="v", target_name=target, **opts)
         elif is_tuple(self.type):
-            return InnerField(typ, f"{self.data}[{n}]", datavar=f"{self.data}[{n}]", **opts)
+            return InnerField(
+                typ, f"{self.data}[{n}]", datavar=f"{self.data}[{n}]", target_name=target, **opts
+            )
         else:
             # For Optional etc.
             # Preserve InnerField when unwrapping Optional inside a collection,
@@ -1137,6 +1155,7 @@ class DeField(Field[T]):
                 datavar=self.datavar,
                 index=self.index,
                 iterbased=self.iterbased,
+                target_name=target,
                 **opts,
             )
 
@@ -1443,41 +1462,57 @@ class Renderer:
             exists = f"{get} is not None"
         return f"({self.render(inner)}) if {exists} else None"
 
+    def _target(self, arg: DeField[Any]) -> str:
+        """Name of the field the value is read from, as reported by container errors."""
+        name = arg.target_name or arg.name
+        if self.cls:
+            return f"{typename(self.cls)}.{name}"
+        return name or ""
+
+    def _sequence_data(self, arg: DeField[Any]) -> str:
+        # A plain list is already a valid sequence, so the common case skips the
+        # _sequence() call; only unusual inputs pay for the check.
+        return (
+            f"({arg.data} if {arg.data}.__class__ is list"
+            f" else _sequence({arg.data}, {self._target(arg)!r}))"
+        )
+
     def list(self, arg: DeField[Any]) -> str:
         """
         Render rvalue for list.
         """
+        data = self._sequence_data(arg)
         if is_bare_list(arg.type):
-            return f"list({arg.data})"
+            return f"list({data})"
         else:
             rvalue = self.render(arg[0])
-            return self._copy_plain(rvalue, f"list({arg.data})", f"[{rvalue} for v in {arg.data}]")
+            return self._copy_plain(rvalue, f"list({data})", f"[{rvalue} for v in {data}]")
 
     def set(self, arg: DeField[Any]) -> str:
         """
         Render rvalue for set.
         """
+        data = self._sequence_data(arg)
         if is_bare_set(arg.type):
-            return f"set({arg.data})"
+            return f"set({data})"
         else:
             rvalue = self.render(arg[0])
             ctor = "frozenset" if is_frozen_set(arg.type) else "set"
-            return self._copy_plain(
-                rvalue, f"{ctor}({arg.data})", f"{ctor}({rvalue} for v in {arg.data})"
-            )
+            return self._copy_plain(rvalue, f"{ctor}({data})", f"{ctor}({rvalue} for v in {data})")
 
     def deque(self, arg: DeField[Any]) -> str:
         """
         Render rvalue for deque.
         """
+        data = self._sequence_data(arg)
         if is_bare_deque(arg.type):
-            return f"collections.deque({arg.data})"
+            return f"collections.deque({data})"
         else:
             rvalue = self.render(arg[0])
             return self._copy_plain(
                 rvalue,
-                f"collections.deque({arg.data})",
-                f"collections.deque({rvalue} for v in {arg.data})",
+                f"collections.deque({data})",
+                f"collections.deque({rvalue} for v in {data})",
             )
 
     def counter(self, arg: DeField[Any]) -> str:
@@ -1496,21 +1531,21 @@ class Renderer:
         """
         Render rvalue for tuple.
         """
+        data = self._sequence_data(arg)
         if is_bare_tuple(arg.type):
-            return f"tuple({arg.data})"
+            return f"tuple({data})"
         elif is_variable_tuple(arg.type):
             earg = arg[0]
             earg.datavar = "v"
             rvalue = self.render(earg)
-            return self._copy_plain(
-                rvalue, f"tuple({arg.data})", f"tuple({rvalue} for v in {arg.data})"
-            )
+            return self._copy_plain(rvalue, f"tuple({data})", f"tuple({rvalue} for v in {data})")
         else:
             values = []
             for i, _typ in enumerate(type_args(arg.type)):
                 inner = arg[i]
                 values.append(self.render(inner))
-            return f"({', '.join(values)},)"  # trailing , is required for single element tuples
+            # Validate once before indexing individual tuple elements.
+            return f"({data}, ({', '.join(values)},))[1]"
 
     def dict(self, arg: DeField[Any]) -> str:
         """
