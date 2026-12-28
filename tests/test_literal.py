@@ -240,6 +240,78 @@ def test_msgpack_unnamed() -> None:
     assert p == serde.msgpack.from_msgpack(Literals, d, named=False)
 
 
+class Kind(enum.Enum):
+    TEXT = "text"
+    IMAGE = "image"
+
+
+class Level(enum.IntEnum):
+    LOW = 1
+    HIGH = 2
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_enum_literals(se: Any, de: Any) -> None:
+    @serde.serde
+    class Message:
+        kind: Literal[Kind.TEXT]
+        level: Literal[Level.LOW, Level.HIGH]
+        mixed: list[Literal[Kind.IMAGE, "other", 3]]
+        by_kind: dict[Literal[Kind.TEXT, Kind.IMAGE], int]
+        either: Union[Literal[Kind.TEXT], int]
+        maybe: Optional[Literal[Kind.TEXT]] = None
+
+    for message in (
+        Message(Kind.TEXT, Level.HIGH, [Kind.IMAGE, "other", 3], {Kind.IMAGE: 1}, Kind.TEXT),
+        Message(Kind.TEXT, Level.LOW, [], {}, 5, Kind.TEXT),
+    ):
+        assert de(Message, se(message)) == message
+
+
+def test_enum_literal_values() -> None:
+    @serde.serde
+    class Message:
+        kind: Literal[Kind.TEXT]
+
+    assert serde.to_dict(Message(Kind.TEXT)) == {"kind": "text"}
+    # Kind.IMAGE is a member of the enum, but not of the Literal.
+    with pytest.raises(serde.SerdeError, match="Can not deserialize 'image' as Literal"):
+        serde.from_dict(Message, {"kind": "image"})
+
+
+def test_enum_literal_selects_union_class() -> None:
+    @serde.serde
+    class Text:
+        kind: Literal[Kind.TEXT]
+        body: str
+
+    @serde.serde
+    class Image:
+        kind: Literal[Kind.IMAGE]
+        body: str
+
+    @serde.serde(tagging=serde.Untagged)
+    class Post:
+        parts: list[Union[Text, Image]]
+
+    post = Post([Image(Kind.IMAGE, "a.png"), Text(Kind.TEXT, "hi")])
+    assert from_json(Post, to_json(post)) == post
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+def test_top_level_literals(se: Any, de: Any) -> None:
+    for typ, value in [
+        (Literal["a", 1], "a"),
+        (list[Literal["a", 1]], ["a", 1]),
+        (Optional[Literal["a"]], "a"),
+        (Literal[Kind.TEXT, "a"], Kind.TEXT),
+        (list[Literal[Kind.TEXT, "a"]], [Kind.TEXT, "a"]),
+    ]:
+        assert de(typ, se(value)) == value
+        with pytest.raises(serde.SerdeError):
+            de(typ, se("b"))
+
+
 def test_skip_literal_enum_field() -> None:
     class Choice(enum.Enum):
         X = "x"

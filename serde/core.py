@@ -1248,6 +1248,26 @@ def deserialize_enum(typ: type[enum.Enum], value: Any) -> enum.Enum:
         raise
 
 
+def deserialize_literal(literal_args: Sequence[Any], value: Any) -> Any:
+    """
+    Get the value of a `Literal` from a deserialized value.
+
+    * `literal_args`: arguments of the Literal. Enum members are read from their values.
+    """
+    if value in [a for a in literal_args if not isinstance(a, enum.Enum)]:
+        return value
+    members = [a for a in literal_args if isinstance(a, enum.Enum)]
+    for typ in dict.fromkeys(type(m) for m in members):
+        try:
+            member = deserialize_enum(typ, value)
+        except Exception:
+            continue
+        if any(member is m for m in members):
+            return member
+    names = ", ".join(repr(a) for a in literal_args)
+    raise SerdeError(f"Can not deserialize {value!r} as Literal[{names}].")
+
+
 def coerce_object(
     cls: str | None, field: str, typ: type[Any], obj: Any, *, coercer: Coercer | None = None
 ) -> Any:

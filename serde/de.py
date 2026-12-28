@@ -74,6 +74,7 @@ from .compat import (
     iter_literals,
     iter_types,
     iter_unions,
+    stringify_literal,
     type_args,
     typename,
 )
@@ -94,6 +95,7 @@ from .core import (
     add_func,
     coerce_object,
     deserialize_enum,
+    deserialize_literal,
     strict,
     get_transparent_field,
     has_default,
@@ -469,6 +471,7 @@ def deserialize(
             else coerce_object
         )
         g["deserialize_enum"] = deserialize_enum
+        g["deserialize_literal"] = deserialize_literal
         g["_exists_by_aliases"] = _exists_by_aliases
         g["_get_by_aliases"] = _get_by_aliases
         g["_project_flattened_data"] = _project_flattened_data
@@ -522,6 +525,10 @@ def deserialize(
         # render literal functions
         for literal in iter_literals(cls, skip_metadata_key="serde_deserializer"):
             literal_args = type_args(literal)
+            # Enum members are written as `Color.RED` in the generated code.
+            for a in literal_args:
+                if isinstance(a, enum.Enum):
+                    g[typename(type(a))] = type(a)
             add_func(
                 scope, literal_func_name(literal_args), render_literal_func(cls, literal_args), g
             )
@@ -928,6 +935,8 @@ def from_obj(
             from .numpy import deserialize_numpy_array_direct
 
             res = deserialize_numpy_array_direct(c, o)
+        elif is_literal(c):
+            res = deserialize_literal(type_args(c), o)
         elif is_datetime(c):
             res = c.fromisoformat(o)
         elif isinstance(c, type) and issubclass(c, float):
@@ -2057,9 +2066,13 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
              variable_type_args=None, reuse_instances = {{serde_scope.reuse_instances_default}},
              deserialize_numbers=None):
+  {% if has_enum %}
+  return deserialize_literal([{{literal_code}}], data)
+  {% else %}
   if data in ({%- for v in literal_args -%}{{repr(v)}},{%- endfor -%}):
     return data
   raise SerdeError("Can not deserialize " + repr(data) + {{repr(" as " + literal_name + ".")}})
+  {% endif %}
   """,
         }
     )
@@ -2413,6 +2426,8 @@ def render_literal_func(
         serde_scope=getattr(cls, SERDE_SCOPE),
         literal_args=literal_args,
         literal_name=literal_name,
+        has_enum=any(isinstance(a, enum.Enum) for a in literal_args),
+        literal_code=", ".join(stringify_literal(a) for a in literal_args),
         tagging=tagging,
         is_taggable=Tagging.is_taggable,
         repr=repr,

@@ -265,7 +265,9 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
 
 
 def stringify_literal(v: Any) -> str:
-    if isinstance(v, str):
+    if isinstance(v, enum.Enum):
+        return f"{typename(type(v))}.{v.name}"
+    elif isinstance(v, str):
         return repr(v)
     else:
         return str(v)
