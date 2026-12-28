@@ -2006,7 +2006,7 @@ def test_new_type_top_level_wrong_value() -> None:
         serde.from_dict(NtItems, [{"v": "x"}])
     with pytest.raises(serde.SerdeError):
         serde.from_dict(list[NtNItem], [{"v": "x"}])
-    with pytest.raises(serde.SerdeError, match="expected a mapping"):
+    with pytest.raises(serde.SerdeError, match="Expected a sequence"):
         serde.json.from_json(NtItems, '{"v": 1}')
 
 

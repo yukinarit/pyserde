@@ -267,6 +267,74 @@ def test_skip_serializing_and_skip_if_in_flattened_dataclass_round_trip(se: Any,
     assert de(Session, se(session)) == session
 
 
+@serde.serde
+class Scaled:
+    b: int
+    # `skip_if` gets the value from `serializer`, as for a field that is not flattened.
+    a: int = serde.field(
+        default=0,
+        serializer=lambda v: v * 10,
+        deserializer=lambda v: v // 10,
+        skip_if=lambda v: v == 0 or v == 70,
+    )
+
+
+@serde.serde
+class ScaledHolder:
+    inner: Scaled = serde.field(flatten=True)
+    c: int = 5
+
+
+@serde.serde
+class OptionalScaledHolder:
+    inner: Optional[Scaled] = serde.field(default=None, flatten=True)
+
+
+@serde.serde
+class OuterScaledHolder:
+    holder: ScaledHolder = serde.field(flatten=True)
+
+
+def test_serializer_and_skip_if_in_flattened_dataclass() -> None:
+    assert serde.to_dict(Scaled(2, 3)) == {"b": 2, "a": 30}
+    assert serde.to_dict(Scaled(2, 0)) == {"b": 2}
+    assert serde.to_dict(Scaled(2, 7)) == {"b": 2}
+
+    assert serde.to_dict(ScaledHolder(Scaled(2, 3))) == {"b": 2, "a": 30, "c": 5}
+    assert serde.to_dict(ScaledHolder(Scaled(2, 0))) == {"b": 2, "c": 5}
+    assert serde.to_dict(ScaledHolder(Scaled(2, 7))) == {"b": 2, "c": 5}
+
+    assert serde.to_dict(OptionalScaledHolder(Scaled(2, 3))) == {"b": 2, "a": 30}
+    assert serde.to_dict(OptionalScaledHolder(Scaled(2, 7))) == {"b": 2}
+    assert serde.to_dict(OptionalScaledHolder(None)) == {}
+
+    assert serde.to_dict(OuterScaledHolder(ScaledHolder(Scaled(2, 3)))) == {
+        "b": 2,
+        "c": 5,
+        "a": 30,
+    }
+    assert serde.to_dict(OuterScaledHolder(ScaledHolder(Scaled(2, 7)))) == {"b": 2, "c": 5}
+
+    # A tuple has one item for each field, so `skip_if` doesn't apply.
+    assert serde.to_tuple(ScaledHolder(Scaled(2, 3))) == (2, 30, 5)
+    assert serde.to_tuple(ScaledHolder(Scaled(2, 7))) == (2, 70, 5)
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+def test_serializer_and_skip_if_in_flattened_dataclass_round_trip(se: Any, de: Any) -> None:
+    for a in [0, 3]:
+        holder = ScaledHolder(Scaled(2, a))
+        assert de(ScaledHolder, se(holder)) == holder
+        optional = OptionalScaledHolder(Scaled(2, a))
+        assert de(OptionalScaledHolder, se(optional)) == optional
+        outer = OuterScaledHolder(holder)
+        assert de(OuterScaledHolder, se(outer)) == outer
+    # A skipped value comes back as the default.
+    holder = ScaledHolder(Scaled(2, 7))
+    assert de(ScaledHolder, se(holder)) == ScaledHolder(Scaled(2, 0))
+    assert de(OptionalScaledHolder, se(OptionalScaledHolder(None))) == OptionalScaledHolder(None)
+
+
 def test_flattened_dataclass_with_only_omittable_fields() -> None:
     @serde.serde
     class Inner:
