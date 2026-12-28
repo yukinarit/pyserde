@@ -7,6 +7,7 @@ import uuid
 import datetime
 from beartype.roar import BeartypeCallHintViolation
 from typing import (
+    Annotated,
     ClassVar,
     Generic,
     NewType,
@@ -2047,3 +2048,16 @@ def test_set_in_class_in_generic_field(se: Any, de: Any) -> None:
     assert isinstance(v["s"], (list, tuple))  # from_msgpack returns tuples
     assert list(v["s"]) == [1]
     assert serde.to_dict(AnyBox(Foo({1}, 3)), convert_sets=False) == {"v": {"s": {1}, "o": 3}}
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
+def test_top_level_annotated(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        i: int
+
+    foos = [Foo(1), Foo(2)]
+    assert de(Annotated[list[Foo], "metadata"], se(foos)) == foos
+    assert de(list[Annotated[Foo, "metadata"]], se(foos)) == foos
+    assert de(Optional[Annotated[Foo, "metadata"]], se(Foo(1))) == Foo(1)
+    assert de(Annotated[Foo, "metadata"], se(Foo(1))) == Foo(1)
