@@ -2061,3 +2061,20 @@ def test_top_level_annotated(se: Any, de: Any) -> None:
     assert de(list[Annotated[Foo, "metadata"]], se(foos)) == foos
     assert de(Optional[Annotated[Foo, "metadata"]], se(Foo(1))) == Foo(1)
     assert de(Annotated[Foo, "metadata"], se(Foo(1))) == Foo(1)
+    assert de(Annotated[Optional[Foo], "metadata"], se(None)) is None
+    assert de(dict[str, Annotated[Foo, "metadata"]], se({"a": Foo(1)})) == {"a": Foo(1)}
+
+
+def test_union_with_annotated_member() -> None:
+    @serde.serde
+    class Foo:
+        i: int
+
+    @serde.serde
+    class Bar:
+        s: str
+
+    cls: Any = Union[Annotated[Foo, "metadata"], Bar]
+    for value in (Foo(1), Bar("x")):
+        assert serde.from_dict(cls, serde.to_dict(value, cls)) == value
+    assert serde.from_dict(Annotated[Union[Foo, Bar], "metadata"], {"Bar": {"s": "x"}}) == Bar("x")
