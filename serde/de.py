@@ -1902,7 +1902,11 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% else %}
   try:
     {%- if require_optional_fields and not f.flatten and is_nullable(f.type) %}
+    {%- if field_arg.alias %}
     if not _exists_by_aliases(data, {{ [field_arg.conv_name()] + field_arg.alias }}):
+    {%- else %}
+    if "{{ field_arg.conv_name() }}" not in data:
+    {%- endif %}
       raise KeyError
     {%- endif %}
     __{{f.name}} = {{rvalue(field_arg)}}

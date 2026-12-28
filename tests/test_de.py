@@ -627,6 +627,18 @@ def test_require_optional_fields_formats(se: Any, de: Any) -> None:
             de(Foo, se({}))
 
 
+def test_require_optional_fields_skip_none() -> None:
+    from serde import to_dict
+
+    @serde(require_optional_fields=True)
+    class Foo:
+        value: Optional[int]
+
+    # skip_none leaves the key out, so the class cannot read its own output back.
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_dict(Foo, to_dict(Foo(None), skip_none=True))
+
+
 def test_require_optional_fields_class_scope() -> None:
     @serde
     class Child:
