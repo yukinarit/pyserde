@@ -296,3 +296,16 @@ def test_literal_inline_check() -> None:
         with pytest.raises(SerdeError) as e:
             from_dict(Foo, {**d, key: value})
         assert str(e.value) == message
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
+def test_top_level_literal(se: Any, de: Any) -> None:
+    Level = Literal["debug", "info"]
+
+    assert de(Level, se("info")) == "info"
+    assert de(list[Level], se(["info", "debug"])) == ["info", "debug"]
+    assert de(Optional[Level], se("debug")) == "debug"
+    assert de(dict[str, Level], se({"a": "debug"})) == {"a": "debug"}
+    for cls, value in [(Level, "warn"), (list[Level], ["warn"])]:
+        with pytest.raises(serde.SerdeError, match="Can not deserialize 'warn' as Literal"):
+            de(cls, se(value))
