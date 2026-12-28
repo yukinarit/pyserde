@@ -1,5 +1,6 @@
 import enum
 import logging
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Union
 
@@ -306,6 +307,14 @@ def test_top_level_literal(se: Any, de: Any) -> None:
     assert de(list[Level], se(["info", "debug"])) == ["info", "debug"]
     assert de(Optional[Level], se("debug")) == "debug"
     assert de(dict[str, Level], se({"a": "debug"})) == {"a": "debug"}
-    for cls, value in [(Level, "warn"), (list[Level], ["warn"])]:
+    assert de(dict[Level, int], se({"info": 1})) == {"info": 1}
+    assert de(set[Level], se(["info"])) == {"info"}
+    assert de(frozenset[Level], se(["info"])) == frozenset({"info"})
+    assert de(deque[Level], se(["info"])) == deque(["info"])
+    assert de(tuple[Level], se(["info"])) == ("info",)
+    assert de(Literal[1, 2], se(2)) == 2
+    for cls, value in [(Level, "warn"), (list[Level], ["warn"]), (tuple[Level], ["warn"])]:
         with pytest.raises(serde.SerdeError, match="Can not deserialize 'warn' as Literal"):
             de(cls, se(value))
+    with pytest.raises(serde.SerdeError, match="Can not deserialize 3 as Literal"):
+        de(Literal[1, 2], se(3))
