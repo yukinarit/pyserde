@@ -296,3 +296,31 @@ def test_literal_inline_check() -> None:
         with pytest.raises(SerdeError) as e:
             from_dict(Foo, {**d, key: value})
         assert str(e.value) == message
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_literal_names_with_punctuation(se: Any, de: Any) -> None:
+    @serde.serde
+    class Job:
+        current: Literal["in-progress"] = serde.field(alias=["currentStatus"])
+        previous: Literal["in_progress"] = serde.field(alias=["previousStatus"])
+
+    value = Job("in-progress", "in_progress")
+    assert de(Job, se(value)) == value
+    assert (
+        serde.from_dict(Job, {"currentStatus": "in-progress", "previousStatus": "in_progress"})
+        == value
+    )
+
+
+def test_literal_name_collision_rejects_other_value() -> None:
+    @serde.serde(type_check=serde.disabled)
+    class Options:
+        short: Literal["a", "b"]
+        long: Literal["a_str_b"]
+
+    assert serde.from_dict(Options, {"short": "a", "long": "a_str_b"}) == Options("a", "a_str_b")
+    with pytest.raises(serde.SerdeError, match="as Literal"):
+        serde.from_dict(Options, {"short": "a_str_b", "long": "a_str_b"})
+    with pytest.raises(serde.SerdeError, match="as Literal"):
+        serde.from_dict(Options, {"short": "a", "long": "b"})
