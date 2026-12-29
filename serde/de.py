@@ -799,7 +799,7 @@ def _from_obj_collection(
     if is_set(c):
         _sequence(o, c)
         if is_bare_set(c):
-            return set(o)
+            return frozenset(o) if is_frozen_set(c) else set(o)
         if is_frozen_set(c):
             return frozenset(thisfunc(type_args(c)[0], e) for e in o)
         return {thisfunc(type_args(c)[0], e) for e in o}
@@ -1530,11 +1530,11 @@ class Renderer:
         Render rvalue for set.
         """
         data = self._sequence_data(arg)
+        ctor = "frozenset" if is_frozen_set(arg.type) else "set"
         if is_bare_set(arg.type):
-            return f"set({data})"
+            return f"{ctor}({data})"
         else:
             rvalue = self.render(arg[0])
-            ctor = "frozenset" if is_frozen_set(arg.type) else "set"
             return self._copy_plain(rvalue, f"{ctor}({data})", f"{ctor}({rvalue} for v in {data})")
 
     def deque(self, arg: DeField[Any]) -> str:

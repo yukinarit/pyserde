@@ -3,6 +3,7 @@
 import dataclasses
 import enum
 import logging
+import typing
 import uuid
 import datetime
 from beartype.roar import BeartypeCallHintViolation
@@ -1462,6 +1463,36 @@ def test_frozenset() -> None:
 
     fs = serde.json.from_json(frozenset[int], "[1,2]")
     assert fs == frozenset([1, 2])
+
+
+def test_bare_frozenset_top_level() -> None:
+    values = serde.json.from_json(frozenset, "[1,2]")
+    assert type(values) is frozenset
+    assert values == frozenset({1, 2})
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_bare_frozenset_field(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        groups: set[frozenset]
+
+    foo = Foo({frozenset({1, 2})})
+    assert de(Foo, se(foo)) == foo
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_bare_frozenset_fields(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        a: frozenset
+        b: Optional[frozenset]
+        c: typing.FrozenSet
+
+    foo = Foo(frozenset({1}), frozenset({2}), frozenset({3}))
+    ff = de(Foo, se(foo))
+    assert ff == foo
+    assert all(type(v) is frozenset for v in (ff.a, ff.b, ff.c))
 
 
 def test_defaultdict() -> None:
