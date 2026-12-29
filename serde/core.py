@@ -1262,7 +1262,7 @@ def coerce_object(
             f"failed to coerce the field {cls}.{field} value {obj} into {typename(typ)}: "
             "None is not allowed for non-optional fields"
         )
-        error._names_field = True
+        error._named_field = f"{cls}.{field}"
         raise error
     try:
         return coercer(cls, field, typ, obj) if coercer else typ(obj)
@@ -1270,7 +1270,7 @@ def coerce_object(
         error = SerdeError(
             f"failed to coerce the field {cls}.{field} value {obj} into {typename(typ)}: {e}"
         )
-        error._names_field = True
+        error._named_field = f"{cls}.{field}"
         raise error
 
 

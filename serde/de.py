@@ -335,11 +335,10 @@ def _field_error(
         # The text of a KeyError is only the key.
         e = SerdeError(f"KeyError: {e}")
     error = SerdeError._wrap(e)
-    if error._names_field:
-        # The outer fields are still added to the path.
-        error._names_field = False
-    else:
+    # Do not repeat a field that the message has already. The outer fields are still added.
+    if error._named_field != f"{class_name}.{field_name}":
         error._path = (class_name, field_name, *error._path[1:])
+    error._named_field = ""
     return error
 
 
@@ -819,7 +818,9 @@ _CONCRETE_TYPES: tuple[tuple[Callable[[Any], bool], type[Any]], ...] = (
 def _sequence(value: Any, target: Any) -> Any:
     """Reject inputs that would silently unpack into keys or characters."""
     if type(value) not in (list, tuple) and isinstance(value, (str, Mapping)):
-        raise SerdeError(f"Expected a sequence for {target}, got {type(value).__name__}")
+        error = SerdeError(f"Expected a sequence for {target}, got {type(value).__name__}")
+        error._named_field = str(target)
+        raise error
     return value
 
 

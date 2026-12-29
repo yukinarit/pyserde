@@ -97,8 +97,8 @@ class SerdeError(Exception):
     _path: tuple[str, ...] = ()
     """ Name of the outermost class, then the names of the fields down to the wrong value """
 
-    _names_field: bool = False
-    """ True if the message itself has the names of the class and the field """
+    _named_field: str = ""
+    """ The class and the field that the message itself names, e.g. `Foo.a` """
 
     def __str__(self) -> str:
         message = super().__str__()
@@ -107,7 +107,8 @@ class SerdeError(Exception):
         # Only the first line gets the path. More lines can follow it, e.g. the reasons
         # of a union, and the path is not about the last of them.
         first, newline, rest = message.partition("\n")
-        first = first.removesuffix(".")
+        if not first.endswith(".."):  # Keep an ellipsis
+            first = first.removesuffix(".")
         location = f"at {'.'.join(self._path)}"
         return (f"{first}, {location}" if first else location) + newline + rest
 
