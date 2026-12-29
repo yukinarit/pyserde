@@ -326,7 +326,7 @@ def test_union_exception_if_nothing_matches() -> None:
     with pytest.raises(SerdeError) as ex1:
         from_dict(A, {"v": "not-ip-or-uuid"})
     assert str(ex1.value) == (
-        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID].\n"
+        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID], at A.v\n"
         "Reasons:\n"
         " Failed to deserialize into IPv4Address: Expected 4 octets in 'not-ip-or-uuid'\n"
         " Failed to deserialize into UUID: badly formed hexadecimal UUID string"
@@ -335,7 +335,7 @@ def test_union_exception_if_nothing_matches() -> None:
     with pytest.raises(SerdeError) as ex2:
         from_dict(A, {"v": "not-ip-or-uuid"}, reuse_instances=True)
     assert str(ex2.value) == (
-        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID].\n"
+        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID], at A.v\n"
         "Reasons:\n"
         " Failed to deserialize into IPv4Address: Expected 4 octets in 'not-ip-or-uuid'\n"
         " Failed to deserialize into UUID: badly formed hexadecimal UUID string"
@@ -345,7 +345,7 @@ def test_union_exception_if_nothing_matches() -> None:
         from_dict(A, {"v": None})
     # omit reason because it is not the same for all python versions & operating systems
     assert str(ex3.value).startswith(
-        "Can not deserialize None of type NoneType into Union[IPv4Address, UUID]."
+        "Can not deserialize None of type NoneType into Union[IPv4Address, UUID], at A.v\n"
     )
 
     with pytest.raises(SerdeError) as ex4:
@@ -1122,7 +1122,7 @@ def test_union_deserialize_plain_members() -> None:
     with pytest.raises(SerdeError) as e:
         from_dict(Foo, {**d, "number": [1]})
     assert str(e.value) == (
-        "Can not deserialize [1] of type list into Union[float, str].\n"
+        "Can not deserialize [1] of type list into Union[float, str], at Foo.number\n"
         "Reasons:\n"
         " Failed to deserialize into float: Not a type of float\n"
         " Failed to deserialize into str: Not a type of str"
@@ -1238,11 +1238,11 @@ def test_union_of_plain_types_deserialize() -> None:
 
     # A value of no member type is an error with the same message, in a container and
     # in a field.
-    for bad in ({**d, "ids": [1.5]}, {**d, "value": 1.5}):
+    for key, value in [("ids", [1.5]), ("value", 1.5)]:
         with pytest.raises(SerdeError) as e:
-            from_dict(Foo, bad)
+            from_dict(Foo, {**d, key: value})
         assert str(e.value) == (
-            "Can not deserialize 1.5 of type float into Union[int, str].\n"
+            f"Can not deserialize 1.5 of type float into Union[int, str], at Foo.{key}\n"
             "Reasons:\n"
             " Failed to deserialize into int: Not a type of int\n"
             " Failed to deserialize into str: Not a type of str"

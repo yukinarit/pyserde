@@ -1258,16 +1258,20 @@ def coerce_object(
     cls: str | None, field: str, typ: type[Any], obj: Any, *, coercer: Coercer | None = None
 ) -> Any:
     if obj is None:
-        raise SerdeError(
+        error = SerdeError(
             f"failed to coerce the field {cls}.{field} value {obj} into {typename(typ)}: "
             "None is not allowed for non-optional fields"
         )
+        error._named_field = f"{cls}.{field}"
+        raise error
     try:
         return coercer(cls, field, typ, obj) if coercer else typ(obj)
     except Exception as e:
-        raise SerdeError(
+        error = SerdeError(
             f"failed to coerce the field {cls}.{field} value {obj} into {typename(typ)}: {e}"
         )
+        error._named_field = f"{cls}.{field}"
+        raise error
 
 
 def has_default(field: Field[Any]) -> bool:
