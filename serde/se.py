@@ -270,6 +270,7 @@ def serialize(
             )
             setattr(cls, SERDE_SCOPE, scope)
         scope.transparent = transparent
+        scope.se_rename_all = rename_all
         scope.se_plain = (
             rename_all is None
             and serializer is None
@@ -1000,13 +1001,19 @@ def _render_flattened_skip_if(
     if cls is None:
         return []
 
+    # Each flattened class owns its rename_all setting. The regular flatten renderer
+    # creates a renderer for the class it is entering, so conditional assignments must
+    # do the same at every nesting level.
+    child_lrenderer = LRenderer(
+        getattr(cls, SERDE_SCOPE).se_rename_all, lrenderer.serialize_class_var
+    )
     lines: list[str] = []
     for f in sefields(cls, lrenderer.serialize_class_var):
         f.parent = inner
         if f.skip or f.skip_serializing:
             continue
-        lvalue = lrenderer.render(f)
-        nested = _render_flattened_skip_if(f, lrenderer, renderer)
+        lvalue = child_lrenderer.render(f)
+        nested = _render_flattened_skip_if(f, child_lrenderer, renderer)
         if f.skip_if and lvalue and lvalue != "__FLATTEN_DICT__":
             lines.append(f"subres = {renderer.render(f)}")
             lines.append(f"if not {_flattened_skip_if_name(inner.varname, f)}(subres):")
@@ -1088,12 +1095,14 @@ class LRenderer:
         """
         cls = get_dataclass_type(arg.type)
         assert cls is not None
+        # The fields are named by the rename_all of their own class, as from_dict reads them
+        lrenderer = LRenderer(getattr(cls, SERDE_SCOPE).se_rename_all, self.serialize_class_var)
         flattened = []
         for f in sefields(cls, self.serialize_class_var):
             # `Renderer.dataclass` leaves out the values of these fields too. A field with
             # `skip_if` is written by `_render_flattened_skip_if`.
             if not (f.skip or f.skip_serializing or f.skip_if):
-                flattened.append(self.render(f))
+                flattened.append(lrenderer.render(f))
         return ", ".join(filter(None, flattened))
 
 
