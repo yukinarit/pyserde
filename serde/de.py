@@ -308,6 +308,41 @@ def _exists_by_aliases(d: dict[str, str], aliases: list[str]) -> bool:
     return False
 
 
+def _field_error(
+    e: Exception,
+    class_name: str,
+    field_name: str,
+    data: Any = None,
+    keys: list[str] | None = None,
+) -> Exception:
+    """
+    Make the error to raise when the deserialization of a field fails with `e`.
+
+    * `keys`: The names of a required field in `data`. The field is missing if `data`
+      has none of them.
+    """
+    if isinstance(e, UserError):
+        if type(e.inner) is not SerdeError:
+            return e
+        # The error of beartype for a wrong type in the constructor of a nested class.
+        inner = _field_error(e.inner, class_name, field_name)
+        return UserError(inner.with_traceback(e.inner.__traceback__))
+    if isinstance(e, KeyError):
+        if keys and not _exists_by_aliases(data, keys):
+            return SerdeError(
+                f"missing required field '{keys[0]}' while deserializing {class_name}"
+            )
+        # The text of a KeyError is only the key.
+        e = SerdeError(f"KeyError: {e}")
+    error = SerdeError._wrap(e)
+    if error._names_field:
+        # The outer fields are still added to the path.
+        error._names_field = False
+    else:
+        error._path = (class_name, field_name, *error._path[1:])
+    return error
+
+
 def _project_flattened_data(
     data: dict[str, Any] | None,
     child_known_fields: set[str],
@@ -472,6 +507,7 @@ def deserialize(
         g["deserialize_enum"] = deserialize_enum
         g["_exists_by_aliases"] = _exists_by_aliases
         g["_get_by_aliases"] = _get_by_aliases
+        g["_field_error"] = _field_error
         g["_project_flattened_data"] = _project_flattened_data
         g["class_deserializers"] = class_deserializers
         g["BeartypeCallHintParamViolation"] = BeartypeCallHintParamViolation
@@ -870,7 +906,7 @@ def _call_generated_func(
     except UserError as e:
         raise e.inner from None
     except Exception as e:
-        raise SerdeError(e) from None
+        raise SerdeError._wrap(e) from None
 
 
 def from_obj(
@@ -981,7 +1017,7 @@ def from_obj(
         raise e.inner from None
 
     except Exception as e:
-        raise SerdeError(e) from None
+        raise SerdeError._wrap(e) from None
 
 
 @overload
@@ -1853,7 +1889,10 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% for f in fields %}
-  __{{f.name}} = {{rvalues[loop.index0]}}
+  try:
+    __{{f.name}} = {{rvalues[loop.index0]}}
+  except Exception as e:
+    raise _field_error(e, "{{class_name}}", "{{f.name}}")
   {% endfor %}
 
   try:
@@ -1925,7 +1964,10 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   known_fields = {{ known_fields | set_literal }}
   unknown_fields = set((data or {}).keys()) - known_fields
   if unknown_fields:
-    raise SerdeError(f'unknown fields: {unknown_fields}, expected one of {known_fields}')
+    raise SerdeError(
+      f"unknown fields: {sorted(unknown_fields, key=str)} while deserializing {{class_name}}, "
+      f"expected one of {sorted(known_fields)}"
+    )
   {% endif %}
 
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
@@ -1952,16 +1994,17 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% else %}
   {% set field_arg = arg(f,loop.index-1) %}
   {% endif %}
-  {% if field_arg.supports_default() %}
-  __{{f.name}} = {{rvalue(field_arg)}}
-  {% else %}
   try:
     __{{f.name}} = {{rvalue(field_arg)}}
-  except KeyError:
-    raise SerdeError(
-      "missing required field '{{field_arg.conv_name()}}' while deserializing {{class_name}}"
+  except Exception as e:
+    {% if field_arg.supports_default() %}
+    raise _field_error(e, "{{class_name}}", "{{f.name}}")
+    {% else %}
+    raise _field_error(
+      e, "{{class_name}}", "{{f.name}}", {{field_arg.datavar}},
+      {{ [field_arg.conv_name()] + field_arg.alias }},
     )
-  {% endif %}
+    {% endif %}
   {% endif %}
   {% endfor %}
 
@@ -2166,6 +2209,7 @@ def render_from_iter(
             serde_scope=serde_scope,
             fields=fields,
             cls_type_vars=get_type_var_names(cls),
+            class_name=typename(cls),
             rvalues=[
                 full if full == short else f"({full}) if len(data) >= {end} else ({short})"
                 for short, full in reads
