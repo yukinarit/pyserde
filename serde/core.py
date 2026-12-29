@@ -643,6 +643,37 @@ def skip_if_default(v: Any, default: Any | None = None) -> Any:
     return v == serialized_default  # Why return type is deduced to be Any?
 
 
+def is_default_value(v: Any, default: Any) -> bool:
+    """
+    Test if `v`, the value of a field that is not serialized, is the same as the default.
+
+    It is stricter than `==`, so that no data is lost if the field is skipped: `[True]` is not
+    the same as `[1]`, nor `Decimal("1.0")` the same as `Decimal("1")`. A dataclass is never the
+    same, because comparing all its fields costs more than writing it.
+    """
+    if type(v) is not type(default):
+        return False
+    if isinstance(default, (str, int, enum.Enum)):
+        return bool(v == default)
+    if dataclasses.is_dataclass(default):
+        return False
+    if isinstance(default, dict):
+        return is_default_value(list(v.items()), list(default.items()))
+    if isinstance(default, (list, tuple, deque)):
+        return len(v) == len(default) and all(map(is_default_value, v, default))
+    if isinstance(default, (set, frozenset)):
+        if v != default:
+            return False
+        # Equal sets have equal items, but `{True}` is equal to `{1}`.
+        items = {item: item for item in default}
+        return all(map(is_default_value, v, map(items.__getitem__, v)))
+    try:
+        return v is default or bool(v == default) and repr(v) == repr(default)
+    except Exception:
+        # Not comparable, e.g. `==` of numpy arrays is an array.
+        return False
+
+
 @dataclass
 class FlattenOpts:
     """

@@ -88,11 +88,14 @@ from .core import (
     coerce_object,
     disabled,
     get_transparent_field,
+    has_default,
     strict,
     fields,
+    is_default_value,
     is_instance,
     is_plain_class,
     logger,
+    skip_if_default,
     union_func_name,
     GLOBAL_CLASS_SERIALIZER,
     JSON_PASSTHROUGH_CHECKS,
@@ -716,7 +719,11 @@ def add_field_serializers_to_scope(
     """
     for f in sfields:
         if f.skip_if:
-            g[_flattened_skip_if_name(path, f) if path else f.skip_if.name] = f.skip_if
+            name = _flattened_skip_if_name(path, f) if path else f.skip_if.name
+            g[name] = f.skip_if
+            if _is_skip_if_default(f):
+                default = typing.cast(Any, f.skip_if.inner).keywords["default"]
+                g[f"{name}_value"] = functools.partial(is_default_value, default=default)
         if f.serializer:
             g[f.serializer.name] = f.serializer
         if f.flatten:
@@ -772,7 +779,7 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
       if __k not in res:
         res[__k] = __v
   {% elif f.skip_if -%}
-  if not {{f.skip_if.name}}(subres):
+  if {{not_skipped(f, f.skip_if.name)}}:
     {{lvalue(f)}} = subres
     {% for line in flattened_skip_if(f) -%}
     {{line}}
@@ -958,6 +965,7 @@ def render_to_dict(
             lvalue=lrenderer.render,
             rvalue=renderer.render,
             is_flatten_opt=_is_flatten_opt,
+            not_skipped=functools.partial(_render_not_skipped, renderer=renderer),
             flattened_skip_if=functools.partial(
                 _render_flattened_skip_if, lrenderer=lrenderer, renderer=renderer
             ),
@@ -980,6 +988,37 @@ def _literal_fields(
             return None
         pairs.append((key, f))
     return pairs
+
+
+def _is_skip_if_default(arg: SeField[Any]) -> bool:
+    """
+    Test if `skip_if_default` can compare the value of the field itself with the default.
+
+    A factory may return another value when the data is read, like `date.today`. So its value is
+    used only if it is a container, which needs a factory to have a default.
+    """
+    if (
+        arg.skip_if is None
+        or getattr(arg.skip_if.inner, "func", None) is not skip_if_default
+        or not arg.supports_default()
+    ):
+        return False
+    default = typing.cast(Any, arg.skip_if.inner).keywords["default"]
+    return has_default(arg) or isinstance(default, (list, tuple, set, frozenset, deque, dict))
+
+
+def _render_not_skipped(arg: SeField[Any], predicate: str, renderer: Renderer) -> str:
+    """
+    Render the condition to write a field with `skip_if`, whose serialized value is `subres`.
+
+    The default of a field is not serialized, e.g. it is an Enum member or a datetime. So
+    `skip_if_default` also checks the value itself, if serializing can change it. A field with
+    a custom `serializer` only compares what the serializer returns.
+    """
+    cond = f"not {predicate}(subres)"
+    if _is_skip_if_default(arg) and not arg.serializer and renderer.render(arg) != arg.varname:
+        cond += f" and not {predicate}_value({arg.varname})"
+    return cond
 
 
 def _render_flattened_skip_if(
@@ -1016,7 +1055,8 @@ def _render_flattened_skip_if(
         nested = _render_flattened_skip_if(f, child_lrenderer, renderer)
         if f.skip_if and lvalue and lvalue != "__FLATTEN_DICT__":
             lines.append(f"subres = {renderer.render(f)}")
-            lines.append(f"if not {_flattened_skip_if_name(inner.varname, f)}(subres):")
+            predicate = _flattened_skip_if_name(inner.varname, f)
+            lines.append(f"if {_render_not_skipped(f, predicate, renderer)}:")
             lines.extend(f"  {line}" for line in [f"{lvalue} = subres", *nested])
         else:
             lines.extend(nested)
