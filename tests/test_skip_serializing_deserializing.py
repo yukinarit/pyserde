@@ -395,3 +395,21 @@ def test_from_tuple_skip_and_init_false() -> None:
     assert serde.from_tuple(Skip, (1, 3)) == Skip(1, 5, 3)
     assert serde.from_tuple(InitFalse, serde.to_tuple(InitFalse(1, 3))) == InitFalse(1, 3)
     assert serde.from_tuple(InitFalse, (1, 3)) == InitFalse(1, 3)
+
+
+def test_skip_if_with_skip_none() -> None:
+    from serde.toml import to_toml
+
+    @serde.serde
+    class Inner:
+        y: Optional[int] = serde.field(default=1, skip_if_default=True)
+
+    @serde.serde
+    class Outer:
+        x: Optional[int] = serde.field(default=1, skip_if_default=True)
+        inner: Inner = serde.field(default_factory=Inner, flatten=True)
+
+    obj = Outer(x=None, inner=Inner(y=None))
+    assert serde.to_dict(obj) == {"x": None, "y": None}
+    assert serde.to_dict(obj, skip_none=True) == {}
+    assert to_toml(obj) == ""

@@ -67,3 +67,31 @@ def test_native_date_in_union() -> None:
 
     assert from_toml(Foo, "v = 2024-01-02") == Foo(datetime.date(2024, 1, 2))
     assert from_toml(Foo, 'v = "hello"') == Foo("hello")
+
+
+def test_flatten_skip_none() -> None:
+    from serde import field
+
+    @serde
+    class Inner:
+        c: int | None = None
+        d: int = 1
+
+    @serde
+    class OptInner:
+        e: int | None = None
+        f: int = 2
+
+    @serde
+    class Outer:
+        a: int
+        inner: Inner = field(flatten=True)
+        opt: OptInner | None = field(default=None, flatten=True)
+
+    obj = Outer(10, Inner(None, 20), None)
+    assert to_toml(obj) == "a = 10\nd = 20\n"
+    assert from_toml(Outer, to_toml(obj)) == obj
+
+    obj_with_opt = Outer(10, Inner(None, 20), OptInner(None, 30))
+    assert to_toml(obj_with_opt) == "a = 10\nd = 20\nf = 30\n"
+    assert from_toml(Outer, to_toml(obj_with_opt)) == obj_with_opt
