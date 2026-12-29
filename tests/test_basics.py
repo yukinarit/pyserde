@@ -7,6 +7,7 @@ import uuid
 import datetime
 from beartype.roar import BeartypeCallHintViolation
 from typing import (
+    Annotated,
     ClassVar,
     Generic,
     NewType,
@@ -16,6 +17,7 @@ from typing import (
     Union,
 )
 from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
 import pytest
@@ -1481,6 +1483,49 @@ def test_defaultdict() -> None:
     assert dd == defaultdict(list, {"k": [1, 2]})
 
 
+DefaultDictId = NewType("DefaultDictId", int)
+DefaultDictUserId = NewType("DefaultDictUserId", DefaultDictId)
+
+
+@pytest.mark.parametrize(
+    "typ,value,factory",
+    [
+        (int, 1, int),
+        (list[int], [1], list),
+        (Optional[int], 1, type(None)),
+        (int | None, 1, type(None)),
+        (Annotated[int, "meta"], 1, int),
+        (Union[int, str, None], "a", type(None)),
+        (Union[int, str], "a", None),
+        (Any, 1, None),
+        (defaultdict[str, int], defaultdict(int, {"a": 1}), defaultdict),
+        (OrderedDict[str, int], OrderedDict({"a": 1}), OrderedDict),
+        (Counter[str], Counter({"a": 1}), Counter),
+        (Sequence[int], [1], list),
+        (Mapping[str, int], {"a": 1}, dict),
+        (DefaultDictId, 1, int),
+        (DefaultDictUserId, 1, int),
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("se,de", all_formats)
+def test_defaultdict_value_types(se: Any, de: Any, typ: Any, value: Any, factory: Any) -> None:
+    @serde.serde
+    class Foo:
+        v: defaultdict[str, typ]
+
+    foo = de(Foo, se(Foo(defaultdict(factory, {"k": value}))))
+    assert foo.v == {"k": value}
+    assert type(foo.v["k"]) is type(value)
+    assert foo.v.default_factory is factory
+
+    # Top level, without a dataclass field.
+    dd = de(defaultdict[str, typ], se({"k": value}))
+    assert dd == {"k": value}
+    assert type(dd["k"]) is type(value)
+    assert dd.default_factory is factory
+
+
 def test_defaultdict_invalid_value_type() -> None:
     with pytest.raises(serde.SerdeError):
         serde.json.from_json(defaultdict[str, ...], '{"k":[1,2]}')  # type: ignore[misc]
@@ -1921,6 +1966,48 @@ def test_new_type_container_top_level() -> None:
     assert serde.json.from_json(Items, '[{"v": 1}]') == [Item(1)]
     assert serde.json.to_json(Items([Item(1)])) == '[{"v":1}]'
     assert serde.toml.from_toml(NItem, "v = 1") == Item(1)
+
+
+@serde.serde
+class NtItem:
+    v: int
+
+
+NtItems = NewType("NtItems", list[NtItem])
+NtNItem = NewType("NtNItem", NtItem)
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_new_type_top_level_round_trip(se: Any, de: Any) -> None:
+    # A NewType of a class, and of a list of classes, given as the top-level type.
+    assert de(NtNItem, se(NtNItem(NtItem(1)))) == NtItem(1)
+    if (se, de) not in format_toml:  # TOML has no top-level list.
+        assert de(NtItems, se(NtItems([NtItem(1), NtItem(2)]))) == [NtItem(1), NtItem(2)]
+
+
+def test_new_type_inside_top_level_type() -> None:
+    # A NewType inside a container or an Optional at the top level.
+    assert serde.from_dict(list[NtNItem], [{"v": 1}]) == [NtItem(1)]
+    assert serde.from_dict(dict[str, NtNItem], {"a": {"v": 1}}) == {"a": NtItem(1)}
+    assert serde.from_dict(Optional[NtNItem], {"v": 1}) == NtItem(1)
+    assert serde.from_dict(Optional[NtNItem], None) is None
+    assert serde.from_dict(Optional[NtItems], [{"v": 1}]) == [NtItem(1)]
+    assert serde.from_dict(Optional[NtItems], None) is None
+
+    assert serde.from_tuple(NtNItem, (1,)) == NtItem(1)
+    assert serde.from_tuple(NtItems, [(1,)]) == [NtItem(1)]
+    assert serde.from_tuple(list[NtNItem], [(1,)]) == [NtItem(1)]
+
+
+def test_new_type_top_level_wrong_value() -> None:
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(NtNItem, {"v": "x"})
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(NtItems, [{"v": "x"}])
+    with pytest.raises(serde.SerdeError):
+        serde.from_dict(list[NtNItem], [{"v": "x"}])
+    with pytest.raises(serde.SerdeError, match="Expected a sequence"):
+        serde.json.from_json(NtItems, '{"v": 1}')
 
 
 def test_to_dict_literal_and_field_paths() -> None:

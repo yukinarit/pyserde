@@ -1,5 +1,6 @@
 import enum
 import logging
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Union
 
@@ -279,6 +280,26 @@ def test_enum_literal_values() -> None:
         serde.from_dict(Message, {"kind": "image"})
 
 
+def make_kind(value: str) -> Any:
+    class Kind(enum.Enum):
+        X = value
+
+    return Kind
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_enum_literals_with_the_same_name(se: Any, de: Any) -> None:
+    KindX, KindY = make_kind("x"), make_kind("y")
+
+    @serde.serde
+    class Message:
+        first: Literal[KindX.X]  # type: ignore[valid-type]
+        second: Literal[KindY.X]  # type: ignore[valid-type]
+
+    message = Message(KindX.X, KindY.X)
+    assert de(Message, se(message)) == message
+
+
 def test_enum_literal_selects_union_class() -> None:
     @serde.serde
     class Text:
@@ -368,3 +389,24 @@ def test_literal_inline_check() -> None:
         with pytest.raises(SerdeError) as e:
             from_dict(Foo, {**d, key: value})
         assert str(e.value) == message
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
+def test_top_level_literal(se: Any, de: Any) -> None:
+    Level = Literal["debug", "info"]
+
+    assert de(Level, se("info")) == "info"
+    assert de(list[Level], se(["info", "debug"])) == ["info", "debug"]
+    assert de(Optional[Level], se("debug")) == "debug"
+    assert de(dict[str, Level], se({"a": "debug"})) == {"a": "debug"}
+    assert de(dict[Level, int], se({"info": 1})) == {"info": 1}
+    assert de(set[Level], se(["info"])) == {"info"}
+    assert de(frozenset[Level], se(["info"])) == frozenset({"info"})
+    assert de(deque[Level], se(["info"])) == deque(["info"])
+    assert de(tuple[Level], se(["info"])) == ("info",)
+    assert de(Literal[1, 2], se(2)) == 2
+    for cls, value in [(Level, "warn"), (list[Level], ["warn"]), (tuple[Level], ["warn"])]:
+        with pytest.raises(serde.SerdeError, match="Can not deserialize 'warn' as Literal"):
+            de(cls, se(value))
+    with pytest.raises(serde.SerdeError, match="Can not deserialize 3 as Literal"):
+        de(Literal[1, 2], se(3))

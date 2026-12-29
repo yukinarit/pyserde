@@ -1000,10 +1000,15 @@ def literal_func_name(literal_args: Sequence[Any]) -> str:
     >>> literal_func_name(["r", "w", "a", "x", "r+", "w+", "a+", "x+"])
     'literal_de_r_str_w_str_a_str_x_str_r__str_w__str_a__str_x__str'
     """
+
+    def arg_name(a: Any) -> str:
+        if isinstance(a, enum.Enum):
+            # Different enums can have the same name, so tell them apart by id.
+            return f"{a.name}_{typename(type(a))}_{id(type(a))}"
+        return f"{a}_{typename(type(a))}"
+
     return re.sub(
-        r"[^A-Za-z0-9]",
-        "_",
-        f"{LITERAL_DE_PREFIX}_{'_'.join(f'{a}_{typename(type(a))}' for a in literal_args)}",
+        r"[^A-Za-z0-9]", "_", f"{LITERAL_DE_PREFIX}_{'_'.join(arg_name(a) for a in literal_args)}"
     )
 
 
