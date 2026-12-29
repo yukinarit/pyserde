@@ -966,6 +966,11 @@ def from_obj(
             res = deserialize_numbers(o) if deserialize_numbers else c(o)
         elif is_any(c) or is_ellipsis(c):
             res = o
+        elif is_literal(c):
+            # The same check and error as the literal function of a field.
+            if o not in type_args(c):
+                raise SerdeError(f"Can not deserialize {o!r} as {typename(c)}.")
+            res = o
         else:
             res = cast(Any, c)(o)
 
