@@ -1006,6 +1006,8 @@ def from_obj(
             res = deserialize_numpy_array_direct(c, o)
         elif is_datetime(c):
             res = c.fromisoformat(o)
+        elif is_enum(c):
+            res = deserialize_enum(c, o)
         elif isinstance(c, type) and issubclass(c, float):
             res = deserialize_numbers(o) if deserialize_numbers else c(o)
         elif is_any(c) or is_ellipsis(c):
