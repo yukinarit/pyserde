@@ -32,6 +32,7 @@ from serde import (
     disabled,
 )
 from serde.json import from_json, to_json
+from serde.toml import to_toml
 
 from .common import all_formats, format_toml, formats_except
 
@@ -1372,3 +1373,34 @@ def test_union_directly_options() -> None:
     typ = Union[Converted, WithDate]
     assert to_dict(Converted({1}), typ) == {"Converted": {"s": [1]}}
     assert to_dict(Converted({1}), typ, convert_sets=False) == {"Converted": {"s": {1}}}
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_union_of_tuples_with_different_lengths(se: Any, de: Any) -> None:
+    @serde
+    class Foo:
+        color: Union[tuple[int, int, int], tuple[int, int, int, int]]
+        points: list[Union[tuple[float, float], tuple[float, float, float]]]
+        names: Optional[Union[tuple[str, str], list[str]]]
+        nested: Union[list[tuple[int, int]], list[tuple[int, int, int]]]
+
+    # The first type must not take the value and drop the items it has no place for.
+    foo = Foo((1, 2, 3, 4), [(1.5, 2.5), (1.5, 2.5, 3.5)], ["a", "b", "c"], [(1, 2, 3)])
+    assert de(Foo, se(foo)) == foo
+    foo = Foo((1, 2, 3), [], ("a", "b"), [(1, 2)])
+    assert de(Foo, se(foo)) == foo
+
+    typ = Union[tuple[int, int], tuple[int, int, int]]
+    if se is not to_toml:  # TOML has no top-level arrays
+        assert de(typ, se((1, 2, 3), typ)) == (1, 2, 3)
+        assert de(typ, se((1, 2), typ)) == (1, 2)
+
+
+def test_union_of_tuples_with_no_matching_length() -> None:
+    @serde
+    class Foo:
+        v: Union[tuple[int, int], tuple[int, int, int]]
+
+    for data in ([1], [1, 2, 3, 4]):
+        with pytest.raises(SerdeError, match="Can not deserialize"):
+            from_dict(Foo, {"v": data})

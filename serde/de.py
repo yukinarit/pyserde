@@ -1349,6 +1349,8 @@ class Renderer:
     class_name: str | None = None
     item_count: int = 1
     """ Number of tuple items the rendered field reads, set by `dataclass` for a flattened one """
+    exact_tuples: bool = False
+    """ Reject a value with more items than the tuple type, so that a Union tries the next type """
 
     def render(self, arg: DeField[Any]) -> str:
         """
@@ -1620,6 +1622,10 @@ class Renderer:
                 inner = arg[i]
                 values.append(self.render(inner))
             # Validate once before indexing individual tuple elements.
+            if self.exact_tuples:
+                size = len(values)
+                check = f"ensure(len({arg.data}) == {size}, 'expected {size} items')"
+                return f"({data}, {check}, ({', '.join(values)},))[2]"
             return f"({data}, ({', '.join(values)},))[1]"
 
     def dict(self, arg: DeField[Any]) -> str:
@@ -2486,7 +2492,7 @@ def render_union_func(
 ) -> str:
     union_name = f"Union[{', '.join([typename(a) for a in union_args])}]"
 
-    renderer = Renderer(FROM_DICT, cls=cls, suppress_coerce=True)
+    renderer = Renderer(FROM_DICT, cls=cls, suppress_coerce=True, exact_tuples=True)
     arg = _union_member_arg
 
     def is_passthrough(t: Any) -> bool:
