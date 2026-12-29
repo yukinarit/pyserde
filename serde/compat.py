@@ -122,7 +122,7 @@ class SerdeError(Exception):
         if type(e) is not SerdeError:
             return SerdeError(e)
         error = SerdeError(*e.args)
-        error.__dict__.update(e.__dict__)
+        error._path = e._path
         return error
 
 

@@ -3,10 +3,13 @@ Tests for the messages of `SerdeError` raised by deserialization.
 """
 
 import collections
+import contextlib
 import dataclasses
 import datetime
 import enum
+import gc
 import pickle
+import weakref
 from collections.abc import Callable, Sequence
 from typing import Any, Generic, Literal, Optional, TypeVar, Union
 
@@ -555,6 +558,40 @@ def test_union_of_classes_message(tagging: Any, wrap: Callable[[Any], Any]) -> N
     assert first.endswith("of type dict into Union[Time, Inner], at Foo.u")
     # The path in a reason starts at the class of the union.
     assert reasons[0] == f" Failed to deserialize into Time: {BAD_DATETIME}, at Time.t"
+
+
+def test_union_does_not_keep_failed_errors() -> None:
+    # The error of a member that failed must be freed at once, not by the garbage collector.
+    alive: list[weakref.ref[Exception]] = []
+
+    class Rejected(Exception):
+        def __init__(self) -> None:
+            alive.append(weakref.ref(self))
+
+    def reject(value: Any) -> int:
+        raise Rejected
+
+    @serde
+    class Bad:
+        t: int = field(deserializer=reject)
+
+    @serde(tagging=Untagged)
+    class Foo:
+        u: Union[Bad, Time]
+
+    gc.collect()
+    gc.disable()
+    try:
+        foo = from_dict(Foo, {"u": {"t": "2020-01-01"}})
+        assert foo.u == Time(datetime.datetime(2020, 1, 1))
+        assert [ref() for ref in alive] == [None]
+
+        # The same if no member matches, after the caller is done with the error.
+        with contextlib.suppress(SerdeError):
+            from_dict(Foo, {"u": {"t": "bad"}})
+        assert [ref() for ref in alive] == [None, None]
+    finally:
+        gc.enable()
 
 
 def test_user_serde_error_in_post_init() -> None:

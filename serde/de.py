@@ -321,6 +321,14 @@ def _field_error(
     * `keys`: The names of a required field in `data`. The field is missing if `data`
       has none of them.
     """
+    # A Union makes and drops this error for each member that fails before the right one,
+    # so the common case comes first.
+    if type(e) is SerdeError:
+        error = SerdeError(*e.args)
+        # Do not repeat a field that the message has already. The outer fields are still added.
+        if not e._named_field or e._named_field != f"{class_name}.{field_name}":
+            error._path = (class_name, field_name, *e._path[1:])
+        return error
     if isinstance(e, UserError):
         if type(e.inner) is not SerdeError:
             return e
@@ -333,12 +341,10 @@ def _field_error(
                 f"missing required field '{keys[0]}' while deserializing {class_name}"
             )
         # The text of a KeyError is only the key.
-        e = SerdeError(f"KeyError: {e}")
-    error = SerdeError._wrap(e)
-    # Do not repeat a field that the message has already. The outer fields are still added.
-    if error._named_field != f"{class_name}.{field_name}":
-        error._path = (class_name, field_name, *error._path[1:])
-    error._named_field = ""
+        error = SerdeError(f"KeyError: {e}")
+    else:
+        error = SerdeError(e)
+    error._path = (class_name, field_name)
     return error
 
 
@@ -2066,8 +2072,9 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% if is_passthrough(t) -%}
   # A plain primitive that is used as is: no need for the general code below.
   if isinstance(data, {{typename(t)}}):
+    errors.clear()
     return data
-  errors.append(" Failed to deserialize into {{typename(t)}}: Not a type of {{typename(t)}}")
+  errors.append((" Failed to deserialize into {{typename(t)}}: ", "Not a type of {{typename(t)}}"))
   {% else -%}
   try:
     # create fake dict so we can reuse the normal render function
@@ -2103,17 +2110,24 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     ensure(is_bearable(res, {{typename(t)}}),
            {{repr("object is not of type '" + typename(t) + "'")}})
     {% endif -%}
+    errors.clear()
     return res
   except Exception as e:
-    errors.append({{repr(" Failed to deserialize into " + typename(t) + ": ")}} + _shorten(str(e)))
+    # The text is made only if no member matches. `e` refers to this frame, which refers to
+    # `errors`, so `errors` is cleared before the return to free the errors at once.
+    errors.append(
+      ({{repr(" Failed to deserialize into " + typename(t) + ": ")}}, e)
+    )
     {% if memoize -%}
     _release_union_results()
     {% endif -%}
   {% endif -%}
   {% endfor %}
+  reasons = "\\n".join([prefix + _shorten(str(e)) for prefix, e in errors])
+  errors.clear()
   raise SerdeError("Can not deserialize " + repr(data) + " of type " + \
           typename(type(data)) + {{repr(" into " + union_name)}} +
-          ".\\nReasons:\\n" + "\\n".join(errors))
+          ".\\nReasons:\\n" + reasons)
 {% if memoize %}
 
 {{func}} = _memoize_union({{func}})
