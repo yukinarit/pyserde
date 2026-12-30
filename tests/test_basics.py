@@ -778,7 +778,7 @@ def test_rename_and_alias() -> None:
 
 
 def test_rename_all_unknown_case() -> None:
-    with pytest.raises(serde.SerdeError, match="Unknown case type: camel_case."):
+    with pytest.raises(serde.SerdeError, match="Unknown case type: camel_case"):
 
         @serde.serde(rename_all="camel_case")
         class Foo:
