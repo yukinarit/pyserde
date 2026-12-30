@@ -1,3 +1,5 @@
+# pyright: reportInvalidTypeForm=false
+
 import dataclasses
 import datetime
 import decimal
@@ -461,10 +463,10 @@ def test_skip_if_default_of_converted_value(
 
     only_id = se(OnlyId(1))
     for skipped in [
-        Field(1),
-        Class(1),
-        Flattened(Field(1)),
-        OptionalFlattened(Field(1)),
+        Field(1),  # pyright: ignore[reportCallIssue]
+        Class(1),  # pyright: ignore[reportCallIssue]
+        Flattened(Field(1)),  # pyright: ignore[reportCallIssue]
+        OptionalFlattened(Field(1)),  # pyright: ignore[reportCallIssue]
     ]:
         assert se(skipped) == only_id
         assert de(type(skipped), only_id) == skipped
@@ -520,7 +522,7 @@ def test_skip_if_default_keeps_equal_value_that_differs(
 
     assert other == default
     assert show(de(Foo, se(Foo(other))).v) == show(other)
-    assert serde.to_dict(Foo()) == {}
+    assert serde.to_dict(Foo()) == {}  # pyright: ignore[reportCallIssue]
 
 
 @pytest.mark.parametrize("se,de", formats_except(format_tuple))

@@ -658,6 +658,7 @@ def is_default_value(v: Any, default: Any) -> bool:
     if dataclasses.is_dataclass(default):
         return False
     if isinstance(default, dict):
+        # In order, because the order of an `OrderedDict` would be lost if the field is skipped.
         return is_default_value(list(v.items()), list(default.items()))
     if isinstance(default, (list, tuple, deque)):
         return len(v) == len(default) and all(map(is_default_value, v, default))
