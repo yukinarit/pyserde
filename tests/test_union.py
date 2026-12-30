@@ -1401,6 +1401,27 @@ def test_union_of_tuples_with_no_matching_length() -> None:
     class Foo:
         v: Union[tuple[int, int], tuple[int, int, int]]
 
-    for data in ([1], [1, 2, 3, 4]):
-        with pytest.raises(SerdeError, match="Can not deserialize"):
-            from_dict(Foo, {"v": data})
+    @serde
+    class Bar:
+        v: Union[tuple[int, int], str]
+        w: Union[list[tuple[int, int]], dict[str, tuple[int, int]]]
+
+    # As outside of a Union, the extra items are ignored if no type has the right length.
+    assert from_dict(Foo, {"v": [1, 2, 3, 4]}) == Foo((1, 2))
+    assert from_dict(Bar, {"v": [1, 2, 3], "w": {"a": [1, 2, 3]}}) == Bar((1, 2), {"a": (1, 2)})
+    assert from_dict(Union[tuple[int, int], str], [1, 2, 3]) == (1, 2)
+
+    with pytest.raises(SerdeError, match="Can not deserialize") as e:
+        from_dict(Foo, {"v": [1]})
+    assert str(e.value).count("Failed to deserialize into") == 2
+
+
+def test_union_of_nested_tuples_is_not_exponential() -> None:
+    typ: Any = int
+    data: Any = "x"
+    for _ in range(40):
+        typ = Union[tuple[typ, int], str]
+        data = [data, 1]
+    # Each level is read twice, because the innermost value is wrong.
+    with pytest.raises(SerdeError, match="Can not deserialize"):
+        from_dict(typ, data)
