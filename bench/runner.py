@@ -15,3 +15,6 @@ class Runner:
     de: Optional[Callable[[], Any]]
     astuple: Optional[Callable[[], Any]]
     asdict: Optional[Callable[[], Any]]
+    # Define the classes of the shape, so it times the code the library makes for
+    # each class.
+    codegen: Optional[Callable[[], Any]] = None

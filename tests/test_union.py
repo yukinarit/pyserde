@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import logging
 import uuid
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from serde import (
 )
 from serde.json import from_json, to_json
 
-from .common import format_toml, formats_except
+from .common import all_formats, format_toml, formats_except
 
 logging.basicConfig(level=logging.WARNING)
 logger.setLevel(logging.DEBUG)
@@ -158,6 +159,30 @@ def test_union_containers() -> None:
     assert s == to_json(v)
     # Note: this only works because dict[str, int] comes first in Union otherwise a list would win
     assert v == from_json(ContUnion, s)
+
+
+def test_union_with_frozenset() -> None:
+    for typ in (Union[int, frozenset], Union[int, frozenset[int]]):
+        v = from_json(typ, "[1,2]")
+        assert type(v) is frozenset
+        assert v == frozenset({1, 2})
+        assert from_json(typ, "10") == 10
+
+    @serde
+    class Foo:
+        v: Union[int, frozenset]
+        w: Union[int, frozenset[int]]
+
+    foo = Foo(frozenset({1}), frozenset({2}))
+    formats: list[tuple[Any, Any]] = [
+        (to_dict, from_dict),
+        (to_tuple, from_tuple),
+        (to_json, from_json),
+    ]
+    for se, de in formats:
+        ff = de(Foo, se(foo))
+        assert ff == foo
+        assert type(ff.v) is type(ff.w) is frozenset
 
 
 def test_union_with_literal() -> None:
@@ -301,7 +326,7 @@ def test_union_exception_if_nothing_matches() -> None:
     with pytest.raises(SerdeError) as ex1:
         from_dict(A, {"v": "not-ip-or-uuid"})
     assert str(ex1.value) == (
-        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID].\n"
+        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID], at A.v\n"
         "Reasons:\n"
         " Failed to deserialize into IPv4Address: Expected 4 octets in 'not-ip-or-uuid'\n"
         " Failed to deserialize into UUID: badly formed hexadecimal UUID string"
@@ -310,7 +335,7 @@ def test_union_exception_if_nothing_matches() -> None:
     with pytest.raises(SerdeError) as ex2:
         from_dict(A, {"v": "not-ip-or-uuid"}, reuse_instances=True)
     assert str(ex2.value) == (
-        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID].\n"
+        "Can not deserialize 'not-ip-or-uuid' of type str into Union[IPv4Address, UUID], at A.v\n"
         "Reasons:\n"
         " Failed to deserialize into IPv4Address: Expected 4 octets in 'not-ip-or-uuid'\n"
         " Failed to deserialize into UUID: badly formed hexadecimal UUID string"
@@ -320,7 +345,7 @@ def test_union_exception_if_nothing_matches() -> None:
         from_dict(A, {"v": None})
     # omit reason because it is not the same for all python versions & operating systems
     assert str(ex3.value).startswith(
-        "Can not deserialize None of type NoneType into Union[IPv4Address, UUID]."
+        "Can not deserialize None of type NoneType into Union[IPv4Address, UUID], at A.v\n"
     )
 
     with pytest.raises(SerdeError) as ex4:
@@ -1097,7 +1122,7 @@ def test_union_deserialize_plain_members() -> None:
     with pytest.raises(SerdeError) as e:
         from_dict(Foo, {**d, "number": [1]})
     assert str(e.value) == (
-        "Can not deserialize [1] of type list into Union[float, str].\n"
+        "Can not deserialize [1] of type list into Union[float, str], at Foo.number\n"
         "Reasons:\n"
         " Failed to deserialize into float: Not a type of float\n"
         " Failed to deserialize into str: Not a type of str"
@@ -1213,11 +1238,11 @@ def test_union_of_plain_types_deserialize() -> None:
 
     # A value of no member type is an error with the same message, in a container and
     # in a field.
-    for bad in ({**d, "ids": [1.5]}, {**d, "value": 1.5}):
+    for key, value in [("ids", [1.5]), ("value", 1.5)]:
         with pytest.raises(SerdeError) as e:
-            from_dict(Foo, bad)
+            from_dict(Foo, {**d, key: value})
         assert str(e.value) == (
-            "Can not deserialize 1.5 of type float into Union[int, str].\n"
+            f"Can not deserialize 1.5 of type float into Union[int, str], at Foo.{key}\n"
             "Reasons:\n"
             " Failed to deserialize into int: Not a type of int\n"
             " Failed to deserialize into str: Not a type of str"
@@ -1291,3 +1316,59 @@ def test_union_with_none_in_containers_wrong_value() -> None:
 
     with pytest.raises(SerdeError, match=r"Can not deserialize 1\.5 of type float"):
         from_dict(Bar, {"ids": [None, 1.5]})
+
+
+@serde
+class WithSet:
+    s: set[int]
+    o: Optional[int] = None
+
+
+@serde
+class WithDate:
+    d: datetime.date
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+@pytest.mark.parametrize(
+    "typ",
+    [
+        Union[WithSet, WithDate],
+        InternalTagging("type", Union[WithSet, WithDate]),
+        AdjacentTagging("type", "content", Union[WithSet, WithDate]),
+        Untagged(Union[WithSet, WithDate]),
+    ],
+)
+def test_union_directly_with_set(se: Any, de: Any, typ: Any) -> None:
+    # The formats convert sets to lists. A top-level Union has to do the same.
+    assert de(typ, se(WithSet({1, 2}, 3), typ)) == WithSet({1, 2}, 3)
+    assert de(typ, se(WithDate(datetime.date(2020, 1, 2)), typ)) == WithDate(
+        datetime.date(2020, 1, 2)
+    )
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_union_directly_with_skip_none(se: Any, de: Any) -> None:
+    # TOML can't store None, so to_toml fails if skip_none is lost.
+    typ = Union[WithSet, WithDate]
+    assert de(typ, se(WithSet({1}), typ, skip_none=True)) == WithSet({1})
+
+
+def test_union_directly_options() -> None:
+    typ: Any = Union[WithSet, WithDate, set[int]]
+
+    for se in (to_dict, to_tuple):
+        assert se(WithSet({1}), typ) == {"WithSet": {"s": {1}, "o": None}}
+        assert se(WithSet({1}), typ, convert_sets=True) == {"WithSet": {"s": [1], "o": None}}
+        assert se(WithSet({1}), typ, skip_none=True) == {"WithSet": {"s": {1}}}
+        assert se({1}, typ) == {1}
+        assert se({1}, typ, convert_sets=True) == [1]
+
+    # The default of the class is used, like without a Union.
+    @serde(convert_sets_default=True)
+    class Converted:
+        s: set[int]
+
+    typ = Union[Converted, WithDate]
+    assert to_dict(Converted({1}), typ) == {"Converted": {"s": [1]}}
+    assert to_dict(Converted({1}), typ, convert_sets=False) == {"Converted": {"s": {1}}}
