@@ -95,6 +95,7 @@ from .core import (
     coerce_object,
     deserialize_enum,
     deserialize_literal,
+    literal_enums,
     strict,
     get_transparent_field,
     has_default,
@@ -514,12 +515,10 @@ def deserialize(
         # render all union functions
         for union in iter_unions(cls, skip_metadata_key="serde_deserializer"):
             union_args = type_args(union)
-            add_func(
-                scope,
-                union_func_name(UNION_DE_PREFIX, union_args),
-                render_union_func(cls, union_args, tagging),
-                g,
-            )
+            func_name = union_func_name(UNION_DE_PREFIX, union_args)
+            if any(literal_enums(t) for t in union_args):
+                g[f"{func_name}_args"] = union_args
+            add_func(scope, func_name, render_union_func(cls, union_args, tagging), g)
 
         # render literal functions
         for literal in iter_literals(cls, skip_metadata_key="serde_deserializer"):
@@ -527,10 +526,6 @@ def deserialize(
             func_name = literal_func_name(literal_args)
             # Enum members can't be written in the generated code, so it reads them from here.
             g[f"{func_name}_args"] = literal_args
-            # Union functions write a member as `Color.RED`, like the names of other types.
-            for a in literal_args:
-                if isinstance(a, enum.Enum):
-                    g.setdefault(typename(type(a)), type(a))
             add_func(scope, func_name, render_literal_func(cls, literal_args), g)
 
         # Collect default values and default factories used in the generated code.
@@ -2076,6 +2071,9 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     res = {{rvalue(arg(t))}}
     {% if is_plain_class(t) -%}
     ensure(isinstance(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    {% elif literal_enums(t) -%}
+    ensure(is_bearable(res, {{func}}_args[{{loop.index0}}]),
+           {{repr("object is not of type '" + typename(t) + "'")}})
     {% else -%}
     ensure(is_bearable(res, {{typename(t)}}),
            {{repr("object is not of type '" + typename(t) + "'")}})
@@ -2383,6 +2381,7 @@ def render_union_func(
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
+        literal_enums=literal_enums,
         repr=repr,
         memoize=_reads_value_twice(union_args, tagging),
     )

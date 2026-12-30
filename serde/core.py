@@ -21,6 +21,7 @@ from typing import (
     Generic,
     Any,
     Protocol,
+    get_args,
     get_type_hints,
     cast,
 )
@@ -987,7 +988,29 @@ def union_func_name(prefix: str, union_args: Sequence[Any]) -> str:
     >>> union_func_name("union_se", [int, list[str], IPv4Address])
     'union_se_int_list_str__IPv4Address'
     """
-    return re.sub(r"[^A-Za-z0-9]", "_", f"{prefix}_{'_'.join([typename(e) for e in union_args])}")
+
+    def arg_name(typ: Any) -> str:
+        # Different enums can have the same name, so tell them apart by id, as in a Literal.
+        return "_".join([typename(typ), *(str(id(e)) for e in literal_enums(typ))])
+
+    return re.sub(r"[^A-Za-z0-9]", "_", f"{prefix}_{'_'.join(arg_name(e) for e in union_args)}")
+
+
+def literal_enums(typ: Any) -> list[type[enum.Enum]]:
+    """
+    Get the enums that have members in a `Literal`, at any depth of the type.
+
+    >>> from typing import Literal
+    >>> class Kind(enum.Enum):
+    ...     TEXT = "text"
+    >>> literal_enums(dict[str, Literal[Kind.TEXT, "other"]])
+    [<enum 'Kind'>]
+    >>> literal_enums(list[Kind])
+    []
+    """
+    if is_literal(typ):
+        return list(dict.fromkeys(type(a) for a in get_args(typ) if isinstance(a, enum.Enum)))
+    return list(dict.fromkeys(e for a in get_args(typ) for e in literal_enums(a)))
 
 
 def literal_func_name(literal_args: Sequence[Any]) -> str:

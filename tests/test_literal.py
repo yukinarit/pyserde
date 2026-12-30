@@ -300,6 +300,24 @@ def test_enum_literals_with_the_same_name(se: Any, de: Any) -> None:
     assert de(Message, se(message)) == message
 
 
+@pytest.mark.parametrize("se,de", all_formats)
+def test_enum_literals_with_the_same_name_in_unions(se: Any, de: Any) -> None:
+    KindX, KindY, KindZ = make_kind("x"), make_kind("y"), make_kind("z")
+
+    @serde.serde
+    class Message:
+        first: Literal[KindX.X]  # type: ignore[valid-type]
+        second: Union[Literal[KindY.X], int]  # type: ignore[valid-type]
+        third: Union[Literal[KindZ.X], int]  # type: ignore[valid-type]
+        fourth: Union[list[Literal[KindY.X]], int]  # type: ignore[valid-type]
+
+    for message in (
+        Message(KindX.X, KindY.X, KindZ.X, [KindY.X]),
+        Message(KindX.X, 1, 2, 3),
+    ):
+        assert de(Message, se(message)) == message
+
+
 def test_enum_literal_selects_union_class() -> None:
     @serde.serde
     class Text:
