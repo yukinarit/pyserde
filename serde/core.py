@@ -972,7 +972,7 @@ def conv(f: Field[Any], case: str | None = None) -> str:
         casef = getattr(casefy, case, None)
         if not casef:
             raise SerdeError(
-                f"Unkown case type: {f.case}. Pass the name of case supported by 'casefy' package."
+                f"Unknown case type: {case}. Pass the name of case supported by 'casefy' package."
             )
         name = casef(name)
     if f.rename:
