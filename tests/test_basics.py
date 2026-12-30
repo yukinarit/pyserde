@@ -443,6 +443,16 @@ def test_enum_top_level(se: Any, de: Any, typ: Any, value: Any) -> None:
     assert de(typ, se(value)) == value
 
 
+def test_enum_top_level_str_of_int_member() -> None:
+    assert serde.from_dict(TopLevelIntEnum, "1") == TopLevelIntEnum.ONE
+
+
+@pytest.mark.parametrize("se,de", (format_dict + format_json + format_yaml))
+@pytest.mark.parametrize("value", [TopLevelEnum.NAME, TopLevelEnum.PAIR, "other"])
+def test_enum_top_level_union(se: Any, de: Any, value: Any) -> None:
+    assert de(Union[TopLevelEnum, str], se(value)) == value
+
+
 def test_enum_top_level_wrong_value() -> None:
     with pytest.raises(serde.SerdeError, match="'99' is not a valid TopLevelEnum"):
         serde.from_dict(dict[TopLevelEnum, int], {"99": 1})
