@@ -333,6 +333,14 @@ def test_dict_with_newtype_keys() -> None:
     AdminId = NewType("AdminId", UserId)
     assert from_json(dict[AdminId, str], '{"1":"a"}') == {1: "a"}
 
+    @serde.serde
+    class Bar:
+        opt: Optional[dict[UserId, str]]
+        many: list[dict[UserId, str]]
+
+    bar = Bar({UserId(1): "a"}, [{UserId(2): "b"}])
+    assert from_json(Bar, to_json(bar)) == bar
+
     # a NewType of bool is not coerced, as bool("false") is True
     Flag = NewType("Flag", bool)
     assert from_json(dict[Flag, int], '{"false":1}') != {True: 1}
