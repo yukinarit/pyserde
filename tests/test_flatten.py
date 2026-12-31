@@ -6,9 +6,19 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Generic, Literal, Optional, TypeVar, Union
 
+from plum import dispatch
 import pytest
 
-from serde import field, from_dict, from_tuple, serde, to_dict, to_tuple, SerdeError
+from serde import (
+    ClassSerializer,
+    field,
+    from_dict,
+    from_tuple,
+    serde,
+    to_dict,
+    to_tuple,
+    SerdeError,
+)
 from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack, to_msgpack
 from serde.toml import from_toml, to_toml
@@ -1305,3 +1315,44 @@ def test_flatten_nested_optional_and_nested_dict() -> None:
     assert to_dict(top_full) == {"a": 1, "c": 2, "x": None, "y": 4, "k": "v"}
     assert to_dict(top_full, skip_none=True) == {"a": 1, "c": 2, "y": 4, "k": "v"}
     assert from_json(Top, to_json(top_full, skip_none=True)) == top_full
+
+
+def test_flatten_custom_serializer_fallback() -> None:
+    @serde
+    class Inner:
+        c: int
+        d: int
+
+    @serde
+    class WithFieldSerializer:
+        a: int
+        inner: Inner = field(flatten=True, serializer=lambda v: (v.c * 10, v.d * 10))
+
+    class InnerSerializer(ClassSerializer):
+        @dispatch
+        def serialize(self, value: Inner) -> tuple[int, int]:
+            return (value.c * 10, value.d * 10)
+
+    @serde(class_serializer=InnerSerializer())
+    class WithClassSerializer:
+        a: int
+        inner: Inner = field(flatten=True)
+
+    assert to_dict(WithFieldSerializer(1, Inner(2, 3))) == {"a": 1, "c": 20, "d": 30}
+    assert to_dict(WithClassSerializer(1, Inner(2, 3))) == {"a": 1, "c": 20, "d": 30}
+
+
+def test_flatten_field_skip_if() -> None:
+    @serde
+    class Inner:
+        c: Optional[int] = None
+        d: int = 1
+
+    @serde
+    class Outer:
+        a: int
+        inner: Inner = field(flatten=True, skip_if=lambda v: v.d == 0)
+
+    assert to_dict(Outer(1, Inner(2, 0))) == {"a": 1}
+    assert to_dict(Outer(1, Inner(2, 3))) == {"a": 1, "c": 2, "d": 3}
+    assert to_dict(Outer(1, Inner(None, 3)), skip_none=True) == {"a": 1, "d": 3}

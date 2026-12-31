@@ -1003,6 +1003,7 @@ def _render_dict_field(
                 )
             if not lines:
                 return []
+            # Skip redundant wrapper when only skip_if_none is set (covered by `is not None`).
             if skip_if_name and not (
                 f.skip_if_none
                 and not f.metadata.get("serde_skip_if")
