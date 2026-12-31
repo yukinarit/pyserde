@@ -296,7 +296,7 @@ def test_literal_inline_check() -> None:
     ]:
         with pytest.raises(SerdeError) as e:
             from_dict(Foo, {**d, key: value})
-        assert str(e.value) == message
+        assert str(e.value) == f"{message.removesuffix('.')}, at Foo.{key}"
 
 
 @pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))

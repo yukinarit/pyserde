@@ -308,6 +308,46 @@ def _exists_by_aliases(d: dict[str, str], aliases: list[str]) -> bool:
     return False
 
 
+def _field_error(
+    e: Exception,
+    class_name: str,
+    field_name: str,
+    data: Any = None,
+    keys: list[str] | None = None,
+) -> Exception:
+    """
+    Make the error to raise when the deserialization of a field fails with `e`.
+
+    * `keys`: The names of a required field in `data`. The field is missing if `data`
+      has none of them.
+    """
+    # A Union makes and drops this error for each member that fails before the right one,
+    # so the common case comes first.
+    if type(e) is SerdeError:
+        error = SerdeError(*e.args)
+        # Do not repeat a field that the message has already. The outer fields are still added.
+        if not e._named_field or e._named_field != f"{class_name}.{field_name}":
+            error._path = (class_name, field_name, *e._path[1:])
+        return error
+    if isinstance(e, UserError):
+        if type(e.inner) is not SerdeError:
+            return e
+        # The error of beartype for a wrong type in the constructor of a nested class.
+        inner = _field_error(e.inner, class_name, field_name)
+        return UserError(inner.with_traceback(e.inner.__traceback__))
+    if isinstance(e, KeyError):
+        if keys and not _exists_by_aliases(data, keys):
+            return SerdeError(
+                f"missing required field '{keys[0]}' while deserializing {class_name}"
+            )
+        # The text of a KeyError is only the key.
+        error = SerdeError(f"KeyError: {e}")
+    else:
+        error = SerdeError(e)
+    error._path = (class_name, field_name)
+    return error
+
+
 def _project_flattened_data(
     data: dict[str, Any] | None,
     child_known_fields: set[str],
@@ -472,6 +512,7 @@ def deserialize(
         g["deserialize_enum"] = deserialize_enum
         g["_exists_by_aliases"] = _exists_by_aliases
         g["_get_by_aliases"] = _get_by_aliases
+        g["_field_error"] = _field_error
         g["_project_flattened_data"] = _project_flattened_data
         g["class_deserializers"] = class_deserializers
         g["BeartypeCallHintParamViolation"] = BeartypeCallHintParamViolation
@@ -783,7 +824,9 @@ _CONCRETE_TYPES: tuple[tuple[Callable[[Any], bool], type[Any]], ...] = (
 def _sequence(value: Any, target: Any) -> Any:
     """Reject inputs that would silently unpack into keys or characters."""
     if type(value) not in (list, tuple) and isinstance(value, (str, Mapping)):
-        raise SerdeError(f"Expected a sequence for {target}, got {type(value).__name__}")
+        error = SerdeError(f"Expected a sequence for {target}, got {type(value).__name__}")
+        error._named_field = str(target)
+        raise error
     return value
 
 
@@ -870,7 +913,7 @@ def _call_generated_func(
     except UserError as e:
         raise e.inner from None
     except Exception as e:
-        raise SerdeError(e) from None
+        raise SerdeError._wrap(e) from None
 
 
 def from_obj(
@@ -981,7 +1024,7 @@ def from_obj(
         raise e.inner from None
 
     except Exception as e:
-        raise SerdeError(e) from None
+        raise SerdeError._wrap(e) from None
 
 
 @overload
@@ -1853,7 +1896,10 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
 
   {% for f in fields %}
-  __{{f.name}} = {{rvalues[loop.index0]}}
+  try:
+    __{{f.name}} = {{rvalues[loop.index0]}}
+  except Exception as e:
+    raise _field_error(e, "{{class_name}}", "{{f.name}}")
   {% endfor %}
 
   try:
@@ -1925,7 +1971,10 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   known_fields = {{ known_fields | set_literal }}
   unknown_fields = set((data or {}).keys()) - known_fields
   if unknown_fields:
-    raise SerdeError(f'unknown fields: {unknown_fields}, expected one of {known_fields}')
+    raise SerdeError(
+      f"unknown fields: {sorted(unknown_fields, key=str)} while deserializing {{class_name}}, "
+      f"expected one of {sorted(known_fields)}"
+    )
   {% endif %}
 
   maybe_generic_type_vars = maybe_generic_type_vars or {{cls_type_vars}}
@@ -1952,16 +2001,17 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% else %}
   {% set field_arg = arg(f,loop.index-1) %}
   {% endif %}
-  {% if field_arg.supports_default() %}
-  __{{f.name}} = {{rvalue(field_arg)}}
-  {% else %}
   try:
     __{{f.name}} = {{rvalue(field_arg)}}
-  except KeyError:
-    raise SerdeError(
-      "missing required field '{{field_arg.conv_name()}}' while deserializing {{class_name}}"
+  except Exception as e:
+    {% if field_arg.supports_default() %}
+    raise _field_error(e, "{{class_name}}", "{{f.name}}")
+    {% else %}
+    raise _field_error(
+      e, "{{class_name}}", "{{f.name}}", {{field_arg.datavar}},
+      {{ [field_arg.conv_name()] + field_arg.alias }},
     )
-  {% endif %}
+    {% endif %}
   {% endif %}
   {% endfor %}
 
@@ -2022,8 +2072,9 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
   {% if is_passthrough(t) -%}
   # A plain primitive that is used as is: no need for the general code below.
   if isinstance(data, {{typename(t)}}):
+    errors.clear()
     return data
-  errors.append(" Failed to deserialize into {{typename(t)}}: Not a type of {{typename(t)}}")
+  errors.append((" Failed to deserialize into {{typename(t)}}: ", "Not a type of {{typename(t)}}"))
   {% else -%}
   try:
     # create fake dict so we can reuse the normal render function
@@ -2059,17 +2110,24 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     ensure(is_bearable(res, {{typename(t)}}),
            {{repr("object is not of type '" + typename(t) + "'")}})
     {% endif -%}
+    errors.clear()
     return res
   except Exception as e:
-    errors.append({{repr(" Failed to deserialize into " + typename(t) + ": ")}} + _shorten(str(e)))
+    # The text is made only if no member matches. `e` refers to this frame, which refers to
+    # `errors`, so `errors` is cleared before the return to free the errors at once.
+    errors.append(
+      ({{repr(" Failed to deserialize into " + typename(t) + ": ")}}, e)
+    )
     {% if memoize -%}
     _release_union_results()
     {% endif -%}
   {% endif -%}
   {% endfor %}
+  reasons = "\\n".join([prefix + _shorten(str(e)) for prefix, e in errors])
+  errors.clear()
   raise SerdeError("Can not deserialize " + repr(data) + " of type " + \
           typename(type(data)) + {{repr(" into " + union_name)}} +
-          ".\\nReasons:\\n" + "\\n".join(errors))
+          ".\\nReasons:\\n" + reasons)
 {% if memoize %}
 
 {{func}} = _memoize_union({{func}})
@@ -2166,6 +2224,7 @@ def render_from_iter(
             serde_scope=serde_scope,
             fields=fields,
             cls_type_vars=get_type_var_names(cls),
+            class_name=typename(cls),
             rvalues=[
                 full if full == short else f"({full}) if len(data) >= {end} else ({short})"
                 for short, full in reads
