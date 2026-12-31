@@ -9,7 +9,8 @@ from serde.core import Scope
 from serde.de import set_literal
 
 SCRIPT = textwrap.dedent("""
-    from typing import Any, Optional
+    import enum
+    from typing import Any, Literal, Optional, Union
     from serde import field, serde
 
     @serde
@@ -32,6 +33,20 @@ SCRIPT = textwrap.dedent("""
         c: int
         inner: Inner = field(flatten=True)
         rest: dict[str, Any] = field(flatten=True, default_factory=dict)
+
+    def make_kind(value: str) -> type[enum.Enum]:
+        class Kind(enum.Enum):
+            X = value
+
+        return Kind
+
+    KindX, KindY = make_kind("x"), make_kind("y")
+
+    @serde
+    class EnumLiterals:
+        first: Literal[KindX.X]
+        second: Literal[KindY.X]
+        third: Union[Literal[KindY.X], int]
 
     class NotSerde:
         pass
@@ -95,3 +110,15 @@ def test_inspect_output_is_the_same_for_any_hash_seed(tmp_path: Path) -> None:
     for name in ("Renamed", "Flatten", "FlattenDict"):
         outs = {run_inspect(path, name, seed=seed) for seed in ("1", "2", "3", "4")}
         assert len(outs) == 1, name
+
+
+def test_inspect_output_is_the_same_for_enum_literals(tmp_path: Path) -> None:
+    path = tmp_path / "models.py"
+    path.write_text(SCRIPT)
+
+    # Enums with the same name are told apart by number, not by memory address.
+    outs = {run_inspect(path, "EnumLiterals") for _ in range(3)}
+    assert len(outs) == 1
+    (out,) = outs
+    assert "literal_de_X_Kind_1(" in out
+    assert "literal_de_X_Kind_2(" in out

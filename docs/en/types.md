@@ -130,7 +130,7 @@ If you need to use a type which is currently not supported in the standard libra
 
 [^12]: See [examples/any.py](https://github.com/yukinarit/pyserde/blob/main/examples/any.py)
 
-[^13]: See [examples/literal.py](https://github.com/yukinarit/pyserde/blob/main/examples/literal.py)
+[^13]: See [examples/literal.py](https://github.com/yukinarit/pyserde/blob/main/examples/literal.py). Enum members like `Literal[Kind.TEXT]` are written as their values. If a plain value of the `Literal` is the same as the value of a member, like `Literal[Kind.TEXT, "text"]`, it is read as the plain value.
 
 [^14]: See [examples/generics.py](https://github.com/yukinarit/pyserde/blob/main/examples/generics.py)
 
