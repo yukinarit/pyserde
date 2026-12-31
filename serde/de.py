@@ -859,8 +859,10 @@ def _from_obj_collection(
         return collections.Counter({key(k): v for k, v in o.items()})
     if is_tuple(c):
         _sequence(o, c)
-        if is_bare_tuple(c) or is_variable_tuple(c):
-            return tuple(e for e in o)
+        if is_bare_tuple(c):
+            return tuple(o)
+        if is_variable_tuple(c):
+            return tuple(thisfunc(type_args(c)[0], e) for e in o)
         return tuple(thisfunc(type_args(c)[i], e) for i, e in enumerate(o))
     if is_dict(c):
         if is_bare_dict(c):
