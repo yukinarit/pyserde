@@ -302,6 +302,63 @@ def test_top_level_dict_with_float_keys(se: Any, de: Any, typ: Any, value: Any) 
         assert type(result) is type(value)
 
 
+@pytest.mark.parametrize("opt", opt_case, ids=opt_case_ids())
+@pytest.mark.parametrize("se,de", all_formats)
+def test_dict_with_bool_keys(se: Any, de: Any, opt: Any) -> None:
+    @serde.serde(**opt)
+    class Foo:
+        d: dict[bool, int]
+        o: Optional[dict[bool, str]]
+        n: list[dict[bool, bool]]
+        dd: defaultdict[bool, int]
+        od: OrderedDict[bool, int]
+
+    # Msgpack and Toml can not represent non string keys.
+    if se not in (serde.msgpack.to_msgpack, serde.toml.to_toml):
+        # JSON writes the keys as "true" and "false".
+        p = Foo(
+            {True: 1, False: 2},
+            {False: "a"},
+            [{False: True}, {True: False}],
+            defaultdict(int, {False: 1}),
+            OrderedDict({False: 1, True: 2}),
+        )
+        assert p == de(Foo, se(p))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (dict[bool, int], {True: 1, False: 2}),
+        (dict[str, dict[bool, int]], {"a": {False: 1}}),
+        (list[dict[bool, int]], [{True: 1}, {False: 2}]),
+        (Optional[dict[bool, int]], {False: 1}),
+        (OrderedDict[bool, int], OrderedDict({False: 1, True: 2})),
+        (defaultdict[bool, int], defaultdict(int, {False: 1})),
+        (Counter[bool], Counter({True: 2, False: 1})),
+    ],
+    ids=["dict", "nested", "list", "optional", "ordered_dict", "defaultdict", "counter"],
+)
+def test_top_level_dict_with_bool_keys(se: Any, de: Any, typ: Any, value: Any) -> None:
+    # Msgpack and Toml can not represent non string keys.
+    if se not in (serde.msgpack.to_msgpack, serde.toml.to_toml):
+        result = de(typ, se(value))
+        assert result == value
+        assert type(result) is type(value)
+
+
+def test_dict_with_a_key_that_is_not_a_bool() -> None:
+    from serde.json import from_json
+
+    @serde.serde
+    class Foo:
+        d: dict[bool, int]
+
+    with pytest.raises(serde.SerdeError):
+        from_json(Foo, '{"d":{"x":1}}')
+
+
 def test_top_level_dict_with_a_key_that_is_not_a_float() -> None:
     from serde.json import from_json
 

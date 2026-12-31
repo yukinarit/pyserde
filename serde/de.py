@@ -780,7 +780,12 @@ def _key_func(key_type: Any, thisfunc: Callable[[Any, Any], Any]) -> Callable[[A
     JSON and YAML write the key `1.5` as "1.5", so a float key is built from its
     text with the type, like the generated code does. `thisfunc` would give the
     text to `deserialize_numbers`, which only accepts numbers.
+
+    JSON also writes the keys `True` and `False` as "true" and "false". `bool` would
+    give `True` for both.
     """
+    if key_type is bool:
+        return lambda k: k == "true" if k in ("true", "false") else thisfunc(bool, k)
     if isinstance(key_type, type) and issubclass(key_type, float):
         return key_type
     return functools.partial(thisfunc, key_type)
@@ -1682,15 +1687,14 @@ class Renderer:
         arrives as e.g. ``"1"``/``"1.5"`` on deserialization. Coerce such keys back to
         their declared numeric type even when coercion is otherwise suppressed (i.e.
         ``strict``), mirroring how stringified ``IntEnum``/``IntFlag`` keys are handled.
-        ``bool`` is intentionally excluded because ``bool("false")`` is ``True``.
+        A ``bool`` key arrives as ``"true"`` or ``"false"``, which are compared by text because
+        ``bool("false")`` is ``True``.
         """
         typ = arg.type
-        if (
-            isinstance(typ, type)
-            and issubclass(typ, (int, float))
-            and not issubclass(typ, bool)
-            and not is_enum(typ)
-        ):
+        if typ is bool:
+            k = arg.data
+            return f'({k} == "true" if {k} in ("true", "false") else {self.render(arg)})'
+        if isinstance(typ, type) and issubclass(typ, (int, float)) and not is_enum(typ):
             return f'coerce_object("{self.class_name}", "k", {typename(typ)}, {arg.data})'
         return self.render(arg)
 
