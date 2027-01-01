@@ -1722,7 +1722,8 @@ class Renderer:
         assert arg.name
         escaped_arg_name = arg.name.replace('"', '\\"')
         target = ""
-        if self.cls and arg.target_name and arg.target_name != arg.name:
+        # A shared union renderer has no class_name and uses a synthetic field name.
+        if self.class_name and arg.target_name and arg.target_name != arg.name:
             target = f", {arg.target_name!r}"
         return (
             f'coerce_object("{self.class_name}", "{escaped_arg_name}", {typ}, {arg.data}{target})'
