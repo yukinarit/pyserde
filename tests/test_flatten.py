@@ -11,13 +11,15 @@ import pytest
 
 from serde import (
     ClassSerializer,
+    SerdeError,
+    deserialize,
     field,
     from_dict,
     from_tuple,
     serde,
+    serialize,
     to_dict,
     to_tuple,
-    SerdeError,
 )
 from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack, to_msgpack
@@ -1005,6 +1007,84 @@ def test_flatten_skip_if_uses_inner_rename_all_at_each_level() -> None:
     # nested Leaf, and must reject an unrelated key.
     with pytest.raises(SerdeError):
         from_dict(Outer, {"ValueId": 7, "Unexpected": 1})
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_flatten_rename_all_more_inner_classes(se: Any, de: Any) -> None:
+    # A plain dataclass has no rename_all, so its flattened fields keep their names
+    @dataclass
+    class PlainDataclass:
+        some_value: int
+
+    @serde(rename_all="camelcase", deny_unknown_fields=True)
+    class WithPlain:
+        outer_value: int
+        plain: PlainDataclass = field(flatten=True)
+
+    with_plain = WithPlain(1, PlainDataclass(2))
+    assert to_dict(with_plain) == {"outerValue": 1, "some_value": 2}
+    assert de(WithPlain, se(with_plain)) == with_plain
+
+    @serde(rename_all="camelcase")
+    class WithOptionalPlain:
+        plain: Optional[PlainDataclass] = field(flatten=True, default=None)
+
+    with_optional = WithOptionalPlain(PlainDataclass(3))
+    assert to_dict(with_optional) == {"some_value": 3}
+    assert de(WithOptionalPlain, se(with_optional)) == with_optional
+
+    # rename of a field wins over the rename_all of both classes
+    @serde(rename_all="pascalcase")
+    class Renamed:
+        some_value: int = field(rename="sv")
+        other_value: int = 0
+
+    @serde(rename_all="camelcase", deny_unknown_fields=True)
+    class WithRenamed:
+        renamed: Renamed = field(flatten=True)
+
+    with_renamed = WithRenamed(Renamed(4, 5))
+    assert to_dict(with_renamed) == {"sv": 4, "OtherValue": 5}
+    assert de(WithRenamed, se(with_renamed)) == with_renamed
+
+    # The same rename_all given to @serialize and @deserialize one by one
+    @serialize(rename_all="camelcase")
+    @deserialize(rename_all="camelcase")
+    @dataclass
+    class Split:
+        some_value: int
+
+    @serde(rename_all="pascalcase")
+    class WithSplit:
+        split: Split = field(flatten=True)
+
+    with_split = WithSplit(Split(6))
+    assert to_dict(with_split) == {"someValue": 6}
+    assert de(WithSplit, se(with_split)) == with_split
+
+    # A class with a flattened field, used in a list and an Optional of a third class
+    @serde(rename_all="pascalcase")
+    class Leaf:
+        leaf_value: int
+
+    @serde(rename_all="camelcase")
+    class Branch:
+        branch_value: int
+        leaf: Leaf = field(flatten=True)
+
+    @serde(rename_all="kebabcase")
+    class Tree:
+        tree_value: int
+        branches: list[Branch]
+        extra_branch: Optional[Branch] = None
+
+    tree = Tree(7, [Branch(8, Leaf(9))], Branch(10, Leaf(11)))
+    assert to_dict(tree) == {
+        "tree-value": 7,
+        "branches": [{"branchValue": 8, "LeafValue": 9}],
+        "extra-branch": {"branchValue": 10, "LeafValue": 11},
+    }
+    assert de(Tree, se(tree)) == tree
 
 
 @pytest.mark.parametrize("se,de", all_formats)
