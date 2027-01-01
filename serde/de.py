@@ -1191,7 +1191,7 @@ class DeField(Field[T]):
     """ Iterater based deserializer or not """
 
     target_name: str | None = None
-    """ Field name reported by sequence errors of an inner collection, set by __getitem__ """
+    """ Field name reported by errors in an inner collection, set by __getitem__ """
 
     def __getitem__(self, n: int) -> DeField[Any] | InnerField[Any]:
         """
@@ -1699,7 +1699,7 @@ class Renderer:
             and not issubclass(typ, bool)
             and not is_enum(typ)
         ):
-            return f'coerce_object("{self.class_name}", "k", {typename(typ)}, {arg.data})'
+            return self._coerce(arg, typename(typ))
         return self.render(arg)
 
     def enum(self, arg: DeField[Any]) -> str:
@@ -1717,30 +1717,31 @@ class Renderer:
         m = f"{name}._value2member_map_"
         return f"({m}[{d}] if {d}.__class__ in (str, int) and {d} in {m} else {call})"
 
+    def _coerce(self, arg: DeField[Any], typ: str) -> str:
+        # Keep "k" and "v" for custom coercers. Report the declared field in errors.
+        assert arg.name
+        escaped_arg_name = arg.name.replace('"', '\\"')
+        target = ""
+        if self.cls and arg.target_name and arg.target_name != arg.name:
+            target = f", {arg.target_name!r}"
+        return (
+            f'coerce_object("{self.class_name}", "{escaped_arg_name}", {typ}, {arg.data}{target})'
+        )
+
     def primitive(self, arg: DeField[Any], suppress_coerce: bool = False) -> str:
         """
         Render rvalue for primitives.
 
         * `suppress_coerce`: Overrides "suppress_coerce" in the Renderer's field
         """
-        typ = typename(arg.type)
         dat = arg.data
-        if isinstance(arg.type, type) and issubclass(arg.type, float):
-            if self.suppress_coerce and suppress_coerce:
-                return f"deserialize_numbers({dat}) if deserialize_numbers else {dat}"
-            else:
-                assert arg.name
-                escaped_arg_name = arg.name.replace('"', '\\"')
-                return (
-                    f"deserialize_numbers({dat}) if deserialize_numbers else "
-                    f'coerce_object("{self.class_name}", "{escaped_arg_name}", {typ}, {dat})'
-                )
-        if self.suppress_coerce and suppress_coerce:
-            return dat
+        if not (self.suppress_coerce and suppress_coerce):
+            value = self._coerce(arg, typename(arg.type))
         else:
-            assert arg.name
-            escaped_arg_name = arg.name.replace('"', '\\"')
-            return f'coerce_object("{self.class_name}", "{escaped_arg_name}", {typ}, {dat})'
+            value = dat
+        if isinstance(arg.type, type) and issubclass(arg.type, float):
+            return f"deserialize_numbers({dat}) if deserialize_numbers else {value}"
+        return value
 
     def c_tor(self, arg: DeField[Any]) -> str:
         return f"{typename(arg.type)}({arg.data})"
