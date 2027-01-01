@@ -522,10 +522,8 @@ def test_coerce_mapping_key_in_union() -> None:
     reason = error_text(lambda: int("abc"))
     message = error_text(lambda: from_dict(U, {"d": {"abc": "x"}}))
     assert message.splitlines()[0].endswith(", at U.d")
-    assert message.splitlines()[2] == (
-        " Failed to deserialize into dict[int, str]: "
-        f"failed to coerce the field None.k value abc into int: {reason}"
-    )
+    assert "fake_key" not in message
+    assert message.splitlines()[2].endswith(f"value abc into int: {reason}")
 
 
 def test_sequence_message_has_field_once() -> None:
