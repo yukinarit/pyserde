@@ -1,15 +1,18 @@
 import enum
+import pickle
 from collections import Counter, deque
-from collections.abc import Sequence, MutableSequence
+from collections.abc import Callable, Sequence, MutableSequence
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional
 from typing_extensions import TypeAliasType
 
+import msgpack
 import pytest
 
 from serde import asdict, astuple, serde, serialize, to_dict, to_tuple
 from serde.json import to_json
-from serde.msgpack import to_msgpack
+from serde.msgpack import from_msgpack, to_msgpack
+from serde.pickle import from_pickle, to_pickle
 from serde.se import SeField, Renderer
 from serde.core import TO_ITER
 
@@ -360,13 +363,164 @@ def test_container_of_plain_values_is_copied() -> None:
         "f": {"k": 7},
         "g": {"a": 2, "b": 1},
     }
-    assert type(d["c"]) is set
+    assert type(d["c"]) is frozenset
     assert type(d["d"]) is list
     assert type(d["g"]) is dict
-    for name in ("a", "b", "c", "d", "f", "g"):
+    # Not "c": frozenset(x) is x for a frozenset, which can't change.
+    for name in ("a", "b", "d", "f", "g"):
         assert d[name] is not getattr(foo, name)
 
     d = to_dict(foo, convert_sets=True)
     assert d["b"] == [3] and d["c"] == [4]
 
     assert to_tuple(foo) == ([1, 2], {3}, {4}, ["x"], (5, 6), {"k": 7}, {"a": 2, "b": 1})
+
+
+@pytest.mark.parametrize(
+    "to_bytes,from_bytes,loads",
+    [(to_pickle, from_pickle, pickle.loads), (to_msgpack, from_msgpack, msgpack.unpackb)],
+)
+def test_skip_none_in_binary_formats(
+    to_bytes: Callable[..., bytes],
+    from_bytes: Callable[..., Any],
+    loads: Callable[[bytes], Any],
+) -> None:
+    @serde
+    class Foo:
+        a: int
+        b: Optional[int] = None
+
+    assert loads(to_bytes(Foo(1), skip_none=True)) == {"a": 1}
+    assert loads(to_bytes([Foo(1)], skip_none=True)) == [{"a": 1}]
+    assert loads(to_bytes(Foo(1))) == {"a": 1, "b": None}
+    # the default fills in the field that was left out
+    assert from_bytes(Foo, to_bytes(Foo(1), skip_none=True)) == Foo(1)
+
+
+def test_skip_none_keeps_tuple_positions() -> None:
+    @serde
+    class Foo:
+        a: int
+        b: Optional[int] = None
+
+    data = to_msgpack(Foo(1), named=False, skip_none=True)
+    assert msgpack.unpackb(data) == [1, None]
+
+
+def test_set_of_frozensets() -> None:
+    # A frozenset in a set stays a frozenset when sets aren't converted to lists.
+    import enum
+
+    from serde import from_dict
+
+    class K(enum.Enum):
+        A = "a"
+        B = "b"
+
+    @serde
+    class Foo:
+        ints: set[frozenset[int]]
+        enums: set[frozenset[K]]
+        nested: frozenset[frozenset[str]]
+
+    foo = Foo(
+        {frozenset({1, 2}), frozenset()},
+        {frozenset({K.A, K.B})},
+        frozenset({frozenset({"x"})}),
+    )
+    d = to_dict(foo)
+    assert d == {
+        "ints": {frozenset({1, 2}), frozenset()},
+        "enums": {frozenset({"a", "b"})},
+        "nested": frozenset({frozenset({"x"})}),
+    }
+    assert type(d["nested"]) is frozenset
+    assert to_tuple(foo) == tuple(d.values())
+    assert from_dict(Foo, d) == foo
+
+    d = to_dict(foo, convert_sets=True)
+    assert sorted(map(sorted, d["ints"])) == [[], [1, 2]]
+    assert [sorted(e) for e in d["enums"]] == [["a", "b"]]
+    assert d["nested"] == [["x"]]
+    assert from_dict(Foo, d) == foo
+
+    # A frozenset key of a dict, which convert_sets can't make a list.
+    @serde
+    class Keys:
+        d: dict[frozenset[int], int]
+
+    keys = Keys({frozenset({1}): 1})
+    assert to_dict(keys) == {"d": {frozenset({1}): 1}}
+    assert from_dict(Keys, to_dict(keys)) == keys
+
+
+def test_enum_value_inline() -> None:
+    # The value of a member of the field's Enum class is read inline. Other values go
+    # through enum_value, as before.
+    from serde import SerdeError, disabled
+    from serde.compat import is_enum
+
+    class Status(enum.Enum):
+        PENDING = "pending"
+        SHIPPED = "shipped"
+
+    class Nested(enum.Enum):
+        A = Status.PENDING
+
+    class Code(enum.IntEnum):
+        OK = 200
+
+    class NestedInt(enum.Enum):
+        A = Code.OK
+
+    class Perm(enum.Flag):
+        R = 1
+        W = 2
+
+    # is_enum is cached, and the cache finds an earlier call with an equal value that
+    # is not an int: after this call, is_enum(Code.OK) returns False. The nested
+    # IntEnum value must still be found.
+    assert not is_enum(200.0)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+    assert not is_enum(Code.OK)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
+
+    @serde(type_check=disabled)
+    class Foo:
+        status: Status
+        statuses: list[Status]
+        by_status: dict[Status, int]
+        nested: Nested
+        nested_int: NestedInt
+        code: Code
+        perm: Perm
+
+    foo = Foo(
+        Status.SHIPPED,
+        [Status.PENDING],
+        {Status.SHIPPED: 1},
+        Nested.A,
+        NestedInt.A,
+        Code.OK,
+        Perm.R | Perm.W,
+    )
+    expected = {
+        "status": "shipped",
+        "statuses": ["pending"],
+        "by_status": {"shipped": 1},
+        "nested": "pending",
+        "nested_int": 200,
+        "code": 200,
+        "perm": 3,
+    }
+    assert to_dict(foo) == expected
+    assert to_tuple(foo) == tuple(expected.values())
+    # Code.OK == 200, so check the type too.
+    assert type(to_dict(foo)["nested_int"]) is int
+    assert type(to_dict(foo)["code"]) is int
+
+    # A value that is not a member is converted by the Enum class, as before.
+    foo = Foo("pending", ["shipped"], {}, Nested.A, NestedInt.A, 200, 1)  # type: ignore[arg-type]
+    d = to_dict(foo)
+    assert d["status"] == "pending" and d["statuses"] == ["shipped"]
+    assert d["code"] == 200 and d["perm"] == 1
+    with pytest.raises(SerdeError):
+        to_dict(Foo("bad", [], {}, Nested.A, NestedInt.A, Code.OK, Perm.R))  # type: ignore[arg-type]

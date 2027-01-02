@@ -11,7 +11,7 @@ Do these steps in order:
 2. Find out what the PR does, and add a label.
 3. Check CI.
 4. Find missing tests.
-5. Look for bugs.
+5. Look for bugs, and diff the generated code.
 6. Write one report.
 7. Post the report on the PR.
 8. For a Dependabot PR: approve and merge it if all checks pass.
@@ -142,6 +142,26 @@ Also check the project rules in `CLAUDE.md` and `AGENTS.md`. `examples/runner.py
 
 Before you report a bug, try to reproduce it with a small script. If you can't reproduce it, say so. Don't write "probably".
 
+### Diff the generated code
+
+If the PR changes `serde/`, compare the code that pyserde generates on `main` and on the PR. pyserde keeps the source of each generated function (`to_dict`, `from_dict`, `to_iter`, `from_iter`, and union functions) in the class scope. `gen_code.py` in this skill's folder prints it for a fixed set of sample classes: plain types, `Optional` and `Union`, containers, enums and other built-in types, field options, class options, tagging, and generics.
+
+1. Copy the `serde/` code of each side to its own folder in the scratchpad:
+   ```
+   git archive origin/main serde | tar -x -C <scratchpad>/gen-main
+   git archive pr-<n> serde | tar -x -C <scratchpad>/gen-pr
+   ```
+2. Run the script for each side, from the repo root, and diff the outputs:
+   ```
+   PYTHONPATH=<scratchpad>/gen-main uv run --no-sync python .claude/skills/review/gen_code.py > <scratchpad>/gen-main.py
+   PYTHONPATH=<scratchpad>/gen-pr uv run --no-sync python .claude/skills/review/gen_code.py > <scratchpad>/gen-pr.py
+   diff -u <scratchpad>/gen-main.py <scratchpad>/gen-pr.py
+   ```
+   - The script fixes `PYTHONHASHSEED`, so two runs of the same code give the same output. Any diff comes from the PR.
+   - If the PR changes a type or an option that the samples don't use, write the classes it needs in a file and pass the file to the script on both sides: `gen_code.py <file.py>`. A class that fails on one side, such as a new option that `main` doesn't have, prints a `# !!!` line instead of its code.
+3. Read the diff. Look for the bugs in the list above, and check that the diff matches what the PR says it does. A change in generated code that the PR doesn't explain is worth a note.
+4. Put the diff in the report, in the "Generated code" section. If the diff is empty, write one line: "No change in the generated code."
+
 ## 6. Write one report
 
 Put the most important things first.
@@ -197,7 +217,21 @@ print(from_dict(Foo, to_dict(Foo(1))))
 
 ## Notes
 Small things, and follow-ups for docs and examples.
+
+## Generated code
+(Only if the PR changes `serde/`.) <"No change in the generated code." | the diff, folded>
+
+<details>
+<summary>Generated code diff (main → this PR): N lines</summary>
+
+```diff
+<output of diff -u>
+```
+
+</details>
 ````
+
+Keep the "Generated code" section last, and keep the diff folded in `<details>`, so the rest of the report stays short. A PR comment can hold at most 65,536 characters. If the diff is longer than about 50,000 characters, put only the first part in the comment, and say how many lines you left out.
 
 (The example code in this template is from PR #831. Write a new example for each PR.)
 

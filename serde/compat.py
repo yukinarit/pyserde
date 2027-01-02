@@ -89,7 +89,41 @@ class _WithTagging(Generic[T]):
 class SerdeError(Exception):
     """
     Serde error class.
+
+    An error from deserialization knows the class and the fields that lead to the wrong
+    value, and `str()` adds them to the message, e.g. `..., at Outer.inner.value`.
     """
+
+    _path: tuple[str, ...] = ()
+    """ Name of the outermost class, then the names of the fields down to the wrong value """
+
+    _named_field: str = ""
+    """ The class and the field that the message itself names, e.g. `Foo.a` """
+
+    def __str__(self) -> str:
+        message = super().__str__()
+        if not self._path:
+            return message
+        # Only the first line gets the path. More lines can follow it, e.g. the reasons
+        # of a union, and the path is not about the last of them.
+        first, newline, rest = message.partition("\n")
+        if not first.endswith(".."):  # Keep an ellipsis
+            first = first.removesuffix(".")
+        location = f"at {'.'.join(self._path)}"
+        return (f"{first}, {location}" if first else location) + newline + rest
+
+    @classmethod
+    def _wrap(cls, e: Exception) -> "SerdeError":
+        """
+        Make a new error from `e`. If `e` is a `SerdeError`, the new one has the same
+        message and path.
+        """
+        # A subclass can have its own `__str__`, so it is wrapped like any other error.
+        if type(e) is not SerdeError:
+            return SerdeError(e)
+        error = SerdeError(*e.args)
+        error._path = e._path
+        return error
 
 
 @dataclasses.dataclass
@@ -169,6 +203,8 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
     'Union[Optional[Foo], list[Foo], str, int]'
     >>> typename(set[Foo])
     'set[Foo]'
+    >>> typename(frozenset[Foo])
+    'frozenset[Foo]'
     >>> typename(Any)
     'Any'
     """
@@ -194,12 +230,13 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
         else:
             return f"{mod}list"
     elif is_set(typ):
+        set_name = "frozenset" if is_frozen_set(typ) else "set"
         args = type_args(typ)
         if args:
             et = thisfunc(args[0])
-            return f"{mod}set[{et}]"
+            return f"{mod}{set_name}[{et}]"
         else:
-            return f"{mod}set"
+            return f"{mod}{set_name}"
     elif is_dict(typ):
         args = type_args(typ)
         if args and len(args) == 2:
@@ -266,7 +303,7 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
 
 def stringify_literal(v: Any) -> str:
     if isinstance(v, str):
-        return f"'{v}'"
+        return repr(v)
     else:
         return str(v)
 

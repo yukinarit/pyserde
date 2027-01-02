@@ -4,10 +4,14 @@
 
 pyserde provides `inspect` submodule that works as commandline:
 ```
-python -m serde.inspect <PATH_TO_FILE> <CLASS>
+python -m serde.inspect <PATH_TO_FILE> [CLASS]
 ```
 
+If you leave out `CLASS`, it shows every pyserde class defined in the file.
+
 This is useful when you want to understand generated code, debug custom serializers, or confirm how pyserde handles a specific type.
+
+The output is the same in every run of the same code. So you can save the output for two versions of pyserde and diff them, to see how a change in pyserde changes the generated code.
 
 e.g. in pyserde project
 

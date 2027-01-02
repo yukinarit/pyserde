@@ -1,3 +1,5 @@
+import typing
+
 import pytest
 from dataclasses import dataclass
 from datetime import datetime
@@ -110,6 +112,9 @@ def test_typename() -> None:
     assert typename(dict[str, Foo]) == "dict[str, Foo]"  # type: ignore
     assert typename(set) == "set"
     assert typename(set[int]) == "set[int]"
+    assert typename(frozenset) == "frozenset"
+    assert typename(frozenset[int]) == "frozenset[int]"
+    assert typename(typing.FrozenSet) == "frozenset"
     assert typename(Literal[1, True, "Hey"]) == "Literal[1, True, 'Hey']"
 
 
