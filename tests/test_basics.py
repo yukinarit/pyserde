@@ -3,6 +3,7 @@
 import dataclasses
 import enum
 import logging
+import pathlib
 import typing
 import uuid
 import datetime
@@ -24,6 +25,7 @@ from types import MappingProxyType
 import pytest
 
 import serde
+import serde.json
 import serde.toml
 import serde.yaml
 
@@ -2207,3 +2209,500 @@ def test_set_in_class_in_generic_field(se: Any, de: Any) -> None:
     assert isinstance(v["s"], (list, tuple))  # from_msgpack returns tuples
     assert list(v["s"]) == [1]
     assert serde.to_dict(AnyBox(Foo({1}, 3)), convert_sets=False) == {"v": {"s": {1}, "o": 3}}
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml))
+def test_stacked_decorator_options_both_orders(se: Any, de: Any) -> None:
+    @serde.serialize(
+        skip_if_none=True,
+        skip_if_default=True,
+        convert_sets_default=True,
+        reuse_instances_default=False,
+    )
+    @serde.deserialize
+    class SerializeOuter:
+        a: Optional[int] = None
+        b: int = 1
+        c: set[int] = dataclasses.field(default_factory=set)
+        d: datetime.date = datetime.date(2025, 1, 1)
+
+    @serde.deserialize
+    @serde.serialize(
+        skip_if_none=True,
+        skip_if_default=True,
+        convert_sets_default=True,
+        reuse_instances_default=False,
+    )
+    class DeserializeOuter:
+        a: Optional[int] = None
+        b: int = 1
+        c: set[int] = dataclasses.field(default_factory=set)
+        d: datetime.date = datetime.date(2025, 1, 1)
+
+    for cls in (SerializeOuter, DeserializeOuter):
+        obj = cls()
+        assert serde.to_dict(obj) == {"c": [], "d": "2025-01-01"}
+        assert serde.to_tuple(obj) == (None, 1, [], "2025-01-01")
+        assert serde.json.to_json(obj) == '{"c":[],"d":"2025-01-01"}'
+
+        # Explicit call-time arguments still override class defaults.
+        filled = cls(a=42, b=2, c={3}, d=datetime.date(2026, 2, 3))
+        assert serde.to_dict(filled) == {"a": 42, "b": 2, "c": [3], "d": "2026-02-03"}
+        assert serde.to_dict(filled, convert_sets=False, reuse_instances=True) == {
+            "a": 42,
+            "b": 2,
+            "c": {3},
+            "d": datetime.date(2026, 2, 3),
+        }
+        assert serde.to_tuple(filled, convert_sets=False, reuse_instances=True) == (
+            42,
+            2,
+            {3},
+            datetime.date(2026, 2, 3),
+        )
+
+        # Round-trip both default and non-default instances.
+        assert de(cls, se(obj)) == obj
+        assert de(cls, se(filled)) == filled
+
+
+def test_stacked_decorator_skip_options_with_json_passthrough() -> None:
+    # Plain field types that would be eligible for orjson passthrough if
+    # @deserialize clobbered skip_if_none_default or skip_if_default_default.
+    # Test each option independently as well as together in both stacking orders.
+    @serde.serialize(skip_if_none=True)
+    @serde.deserialize
+    class SkipNoneSeOuter:
+        a: Optional[int] = None
+        b: int = 1
+
+    @serde.deserialize
+    @serde.serialize(skip_if_none=True)
+    class SkipNoneDeOuter:
+        a: Optional[int] = None
+        b: int = 1
+
+    skip_none_classes: list[Any] = [SkipNoneSeOuter, SkipNoneDeOuter]
+    for cls in skip_none_classes:
+        assert serde.to_dict(cls()) == {"b": 1}
+        assert serde.json.to_json(cls()) == '{"b":1}'
+        assert serde.to_dict(cls(a=5, b=1)) == {"a": 5, "b": 1}
+        assert serde.json.to_json(cls(a=5, b=1)) == '{"a":5,"b":1}'
+
+    @serde.serialize(skip_if_default=True)
+    @serde.deserialize
+    class SkipDefaultSeOuter:
+        a: Optional[int] = None
+        b: int = 1
+
+    @serde.deserialize
+    @serde.serialize(skip_if_default=True)
+    class SkipDefaultDeOuter:
+        a: Optional[int] = None
+        b: int = 1
+
+    skip_default_classes: list[Any] = [SkipDefaultSeOuter, SkipDefaultDeOuter]
+    for cls in skip_default_classes:
+        assert serde.to_dict(cls()) == {}
+        assert serde.json.to_json(cls()) == "{}"
+        assert serde.to_dict(cls(a=None, b=2)) == {"b": 2}
+        assert serde.json.to_json(cls(a=None, b=2)) == '{"b":2}'
+
+    @serde.serialize(skip_if_none=True, skip_if_default=True)
+    @serde.deserialize
+    class BothSeOuter:
+        a: Optional[int] = None
+        b: int = 1
+
+    @serde.deserialize
+    @serde.serialize(skip_if_none=True, skip_if_default=True)
+    class BothDeOuter:
+        a: Optional[int] = None
+        b: int = 1
+
+    both_classes: list[Any] = [BothSeOuter, BothDeOuter]
+    for cls in both_classes:
+        assert serde.to_dict(cls()) == {}
+        assert serde.json.to_json(cls()) == "{}"
+        assert serde.to_dict(cls(a=5, b=2)) == {"a": 5, "b": 2}
+        assert serde.json.to_json(cls(a=5, b=2)) == '{"a":5,"b":2}'
+
+
+def test_stacked_bare_and_per_direction_reuse_instances_default() -> None:
+    # @serialize defaults reuse_instances_default=False, while @deserialize
+    # defaults reuse_instances_default=True. Stacking order must not flip either.
+    @serde.serialize
+    @serde.deserialize
+    class BareSeOuter:
+        p: pathlib.Path
+
+    @serde.deserialize
+    @serde.serialize
+    class BareDeOuter:
+        p: pathlib.Path
+
+    path = pathlib.Path("/tmp/pyserde-stacked")
+    for cls in (BareSeOuter, BareDeOuter):
+        assert serde.to_dict(cls(path)) == {"p": str(path)}
+        assert serde.to_tuple(cls(path)) == (str(path),)
+        assert serde.to_dict(cls(path), reuse_instances=True) == {"p": path}
+
+        restored = serde.from_dict(cls, {"p": path})
+        assert restored.p is path
+        rebuilt = serde.from_dict(cls, {"p": path}, reuse_instances=False)
+        assert rebuilt.p == path and rebuilt.p is not path
+        assert serde.from_tuple(cls, (path,)).p is path
+        assert serde.from_tuple(cls, (path,), reuse_instances=False).p is not path
+
+    # Explicit opposite reuse_instances_default on each direction.
+    @serde.serialize(reuse_instances_default=True)
+    @serde.deserialize(reuse_instances_default=False)
+    class OppositeSeOuter:
+        p: pathlib.Path
+
+    @serde.deserialize(reuse_instances_default=False)
+    @serde.serialize(reuse_instances_default=True)
+    class OppositeDeOuter:
+        p: pathlib.Path
+
+    classes: list[Any] = [OppositeSeOuter, OppositeDeOuter]
+    for cls in classes:
+        assert serde.to_dict(cls(path)) == {"p": path}
+        assert serde.to_dict(cls(path))["p"] is path
+        assert serde.to_dict(cls(path), reuse_instances=False) == {"p": str(path)}
+
+        rebuilt = serde.from_dict(cls, {"p": path})
+        assert rebuilt.p == path and rebuilt.p is not path
+        reused = serde.from_dict(cls, {"p": path}, reuse_instances=True)
+        assert reused.p is path
+
+    # Union deserialization also respects @deserialize's reuse_instances_default.
+    @serde.serialize(reuse_instances_default=True)
+    @serde.deserialize(reuse_instances_default=False)
+    class UnionOppositeSeOuter:
+        v: Union[pathlib.Path, int]
+
+    @serde.deserialize(reuse_instances_default=False)
+    @serde.serialize(reuse_instances_default=True)
+    class UnionOppositeDeOuter:
+        v: Union[pathlib.Path, int]
+
+    for cls in (UnionOppositeSeOuter, UnionOppositeDeOuter):
+        rebuilt_union = serde.from_dict(cls, {"v": path})
+        assert rebuilt_union.v == path and rebuilt_union.v is not path
+        reused_union = serde.from_dict(cls, {"v": path}, reuse_instances=True)
+        assert reused_union.v is path
+
+
+def test_repeated_serialize_and_deserialize_decorators() -> None:
+    @serde.serialize(
+        skip_if_none=False,
+        skip_if_default=False,
+        convert_sets_default=False,
+        reuse_instances_default=True,
+    )
+    @serde.serialize(
+        skip_if_none=True,
+        skip_if_default=True,
+        convert_sets_default=True,
+        reuse_instances_default=False,
+    )
+    class ResetToPlain:
+        a: Optional[int] = None
+        b: int = 1
+        c: set[int] = dataclasses.field(default_factory=set)
+        d: datetime.date = datetime.date(2025, 1, 1)
+
+    assert serde.to_dict(ResetToPlain()) == {
+        "a": None,
+        "b": 1,
+        "c": set(),
+        "d": datetime.date(2025, 1, 1),
+    }
+
+    @serde.serialize(
+        skip_if_none=True,
+        skip_if_default=True,
+        convert_sets_default=True,
+        reuse_instances_default=False,
+    )
+    @serde.serialize
+    class OverrideDefaults:
+        a: Optional[int] = None
+        b: int = 1
+        c: set[int] = dataclasses.field(default_factory=set)
+        d: datetime.date = datetime.date(2025, 1, 1)
+
+    assert serde.to_dict(OverrideDefaults()) == {"c": [], "d": "2025-01-01"}
+
+    path = pathlib.Path("/tmp/pyserde-repeat")
+
+    @serde.deserialize(reuse_instances_default=False)
+    @serde.deserialize(reuse_instances_default=True)
+    class DeFalseOuter:
+        p: pathlib.Path
+
+    @serde.deserialize(reuse_instances_default=True)
+    @serde.deserialize(reuse_instances_default=False)
+    class DeTrueOuter:
+        p: pathlib.Path
+
+    assert serde.from_dict(DeFalseOuter, {"p": path}).p is not path
+    assert serde.from_dict(DeTrueOuter, {"p": path}).p is path
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple, format_toml))
+def test_stacked_decorators_with_flatten_rename_deny_nested_generic(se: Any, de: Any) -> None:
+    @serde.serialize(skip_if_none=True)
+    @serde.deserialize
+    class InnerNoneSeOuter:
+        y: Optional[str] = None
+
+    @serde.deserialize
+    @serde.serialize(skip_if_none=True)
+    class InnerNoneDeOuter:
+        y: Optional[str] = None
+
+    @serde.serde
+    class FlatNoneSe:
+        inner: InnerNoneSeOuter = serde.field(default_factory=InnerNoneSeOuter, flatten=True)
+
+    @serde.serde
+    class FlatNoneDe:
+        inner: InnerNoneDeOuter = serde.field(default_factory=InnerNoneDeOuter, flatten=True)
+
+    flat_none_pairs: list[tuple[Any, Any]] = [
+        (FlatNoneSe, InnerNoneSeOuter),
+        (FlatNoneDe, InnerNoneDeOuter),
+    ]
+    for flat_cls, inner_cls in flat_none_pairs:
+        assert serde.to_dict(flat_cls()) == {}
+        assert serde.to_dict(flat_cls(inner_cls("hi"))) == {"y": "hi"}
+        for obj in (flat_cls(), flat_cls(inner_cls("hi"))):
+            assert de(flat_cls, se(obj)) == obj
+
+    @serde.serialize(skip_if_default=True)
+    @serde.deserialize
+    class InnerSeOuter:
+        x: int = 0
+        y: Optional[str] = None
+
+    @serde.deserialize
+    @serde.serialize(skip_if_default=True)
+    class InnerDeOuter:
+        x: int = 0
+        y: Optional[str] = None
+
+    @serde.serde
+    class FlatSe:
+        inner: InnerSeOuter = serde.field(default_factory=InnerSeOuter, flatten=True)
+
+    @serde.serde
+    class FlatDe:
+        inner: InnerDeOuter = serde.field(default_factory=InnerDeOuter, flatten=True)
+
+    flat_pairs: list[tuple[Any, Any]] = [(FlatSe, InnerSeOuter), (FlatDe, InnerDeOuter)]
+    for flat_cls, inner_cls in flat_pairs:
+        assert serde.to_dict(flat_cls()) == {}
+        assert serde.to_dict(flat_cls(inner_cls(x=3))) == {"x": 3}
+        for obj in (flat_cls(), flat_cls(inner_cls(x=3)), flat_cls(inner_cls(x=0, y="hi"))):
+            assert de(flat_cls, se(obj)) == obj
+
+    @serde.serialize(rename_all="camelcase", skip_if_none=True)
+    @serde.deserialize(rename_all="camelcase", deny_unknown_fields=True)
+    class NamedSeOuter:
+        first_name: str
+        nick_name: Optional[str] = None
+
+    @serde.deserialize(rename_all="camelcase", deny_unknown_fields=True)
+    @serde.serialize(rename_all="camelcase", skip_if_none=True)
+    class NamedDeOuter:
+        first_name: str
+        nick_name: Optional[str] = None
+
+    named_classes: list[Any] = [NamedSeOuter, NamedDeOuter]
+    for cls in named_classes:
+        assert serde.to_dict(cls("Ada")) == {"firstName": "Ada"}
+        assert de(cls, se(cls("Ada"))) == cls("Ada")
+        assert de(cls, se(cls("Ada", "Lovelace"))) == cls("Ada", "Lovelace")
+        with pytest.raises(serde.SerdeError):
+            serde.from_dict(cls, {"firstName": "Ada", "extra": 1})
+
+    U = TypeVar("U")
+
+    @serde.serialize(skip_if_none=True, skip_if_default=True)
+    @serde.deserialize
+    class BoxSeOuter(Generic[U]):
+        value: Optional[U] = None
+        count: int = 0
+
+    @serde.deserialize
+    @serde.serialize(skip_if_none=True, skip_if_default=True)
+    class BoxDeOuter(Generic[U]):
+        value: Optional[U] = None
+        count: int = 0
+
+    box_pairs: list[tuple[Any, Any]] = [(BoxSeOuter, InnerSeOuter), (BoxDeOuter, InnerDeOuter)]
+    for box_cls, inner_cls in box_pairs:
+        empty = box_cls[inner_cls]()
+        assert serde.to_dict(empty) == {}
+        assert de(box_cls[inner_cls], se(empty)) == empty
+        filled = box_cls[inner_cls](inner_cls(x=7), count=2)
+        assert serde.to_dict(filled) == {"value": {"x": 7}, "count": 2}
+        assert de(box_cls[inner_cls], se(filled)) == filled
+
+
+def test_stacked_decorators_subclass_and_plain_dataclass_call_order() -> None:
+    @serde.serialize(
+        skip_if_none=True,
+        skip_if_default=True,
+        convert_sets_default=True,
+        reuse_instances_default=False,
+    )
+    @serde.deserialize
+    class Base:
+        a: Optional[int] = None
+        b: int = 1
+
+    @serde.serialize
+    @serde.deserialize
+    @dataclasses.dataclass
+    class Child(Base):
+        c: Optional[int] = None
+
+    assert serde.to_dict(Base()) == {}
+    assert serde.to_dict(Child()) == {"a": None, "b": 1, "c": None}
+
+    @dataclasses.dataclass
+    class PlainDeFirst:
+        p: pathlib.Path = pathlib.Path("/tmp/pyserde-plain-de")
+
+    @dataclasses.dataclass
+    class PlainSeFirst:
+        p: pathlib.Path = pathlib.Path("/tmp/pyserde-plain-se")
+
+    p_de = pathlib.Path("/tmp/pyserde-plain-de")
+    assert serde.from_dict(PlainDeFirst, {"p": p_de}).p is p_de
+    assert serde.to_dict(PlainDeFirst()) == {"p": str(p_de)}
+
+    p_se = pathlib.Path("/tmp/pyserde-plain-se")
+    assert serde.to_dict(PlainSeFirst()) == {"p": str(p_se)}
+    assert serde.from_dict(PlainSeFirst, {"p": p_se}).p is p_se
+
+
+def test_stacked_decorators_transparent_and_tagging() -> None:
+    @serde.serialize(transparent=True, reuse_instances_default=False)
+    @serde.deserialize(transparent=True, reuse_instances_default=True)
+    class TransparentSeOuter:
+        p: pathlib.Path
+
+    @serde.deserialize(transparent=True, reuse_instances_default=True)
+    @serde.serialize(transparent=True, reuse_instances_default=False)
+    class TransparentDeOuter:
+        p: pathlib.Path
+
+    path = pathlib.Path("/tmp/pyserde-transparent")
+    transparent_classes: list[Any] = [TransparentSeOuter, TransparentDeOuter]
+    for cls in transparent_classes:
+        assert serde.to_dict(cls(path)) == str(path)
+        assert serde.from_dict(cls, path).p is path
+        assert serde.from_dict(cls, str(path)) == cls(path)
+
+    @serde.serialize(transparent=True)
+    @serde.deserialize
+    class AsymmetricSeOuter:
+        v: int
+
+    @serde.deserialize
+    @serde.serialize(transparent=True)
+    class AsymmetricDeOuter:
+        v: int
+
+    asymmetric_classes: list[Any] = [AsymmetricSeOuter, AsymmetricDeOuter]
+    for cls in asymmetric_classes:
+        assert serde.to_dict(cls(5)) == 5
+        assert serde.from_dict(cls, {"v": 5}) == cls(5)
+
+    @serde.serde
+    class TagA:
+        x: int
+
+    @serde.serde
+    class TagB:
+        y: str
+
+    @serde.serialize(tagging=serde.InternalTagging("kind"), skip_if_none=True)
+    @serde.deserialize(tagging=serde.InternalTagging("kind"), reuse_instances_default=False)
+    class TaggedSeOuter:
+        item: Union[TagA, TagB]
+        note: Optional[str] = None
+        p: pathlib.Path = pathlib.Path("/tmp/pyserde-tag")
+
+    @serde.deserialize(tagging=serde.InternalTagging("kind"), reuse_instances_default=False)
+    @serde.serialize(tagging=serde.InternalTagging("kind"), skip_if_none=True)
+    class TaggedDeOuter:
+        item: Union[TagA, TagB]
+        note: Optional[str] = None
+        p: pathlib.Path = pathlib.Path("/tmp/pyserde-tag")
+
+    tag_path = pathlib.Path("/tmp/pyserde-tag")
+    tagged_classes: list[Any] = [TaggedSeOuter, TaggedDeOuter]
+    for cls in tagged_classes:
+        obj = cls(TagA(1))
+        assert serde.to_dict(obj) == {"item": {"x": 1, "kind": "TagA"}, "p": str(tag_path)}
+        restored = serde.from_dict(cls, {"item": {"x": 1, "kind": "TagA"}, "p": tag_path})
+        assert restored == obj and restored.p is not tag_path
+
+
+@dataclasses.dataclass
+class _MutRecB1:
+    a: Optional["_MutRecA1"] = None
+
+
+@dataclasses.dataclass
+class _MutRecA1:
+    b: Optional[_MutRecB1] = None
+    x: Optional[int] = None
+    d: datetime.date = datetime.date(2025, 1, 1)
+
+
+@dataclasses.dataclass
+class _MutRecB2:
+    a: Optional["_MutRecA2"] = None
+
+
+@dataclasses.dataclass
+class _MutRecA2:
+    b: Optional[_MutRecB2] = None
+    p: pathlib.Path = pathlib.Path("/tmp/pyserde-mutrec")
+
+
+def test_mutually_recursive_decorator_factory_preserves_options() -> None:
+    serde.serialize(skip_if_none=True, reuse_instances_default=True)(_MutRecA1)
+    assert serde.to_dict(_MutRecA1()) == {"d": datetime.date(2025, 1, 1)}
+
+    serde.deserialize(reuse_instances_default=False)(_MutRecA2)
+    path = pathlib.Path("/tmp/pyserde-mutrec")
+    restored = serde.from_dict(_MutRecA2, {"b": None, "p": path})
+    assert restored.p == path and restored.p is not path
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_stacked_decorator_roundtrip_all_formats(se: Any, de: Any) -> None:
+    @serde.serialize(skip_if_default=True, reuse_instances_default=False)
+    @serde.deserialize
+    class SeOuter:
+        a: int = 1
+        d: datetime.date = datetime.date(2025, 1, 1)
+
+    @serde.deserialize
+    @serde.serialize(skip_if_default=True, reuse_instances_default=False)
+    class DeOuter:
+        a: int = 1
+        d: datetime.date = datetime.date(2025, 1, 1)
+
+    for cls in (SeOuter, DeOuter):
+        assert serde.to_dict(cls()) == {"d": "2025-01-01"}
+        assert de(cls, se(cls())) == cls()
+        custom = cls(a=9, d=datetime.date(2026, 5, 6))
+        assert de(cls, se(custom)) == custom

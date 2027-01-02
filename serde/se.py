@@ -240,7 +240,7 @@ def serialize(
     '{"i":10,"s":"foo","f":100.0,"b":true}'
     """
 
-    def wrap(cls: type[T]) -> type[T]:
+    def _wrap(cls: type[T]) -> type[T]:
         tagging.check()
 
         # If no `dataclass` found in the class, dataclassify it automatically.
@@ -261,14 +261,12 @@ def serialize(
         # That's why we need the "scope.cls is not cls" check.
         scope: Scope | None = getattr(cls, SERDE_SCOPE, None)
         if scope is None or scope.cls is not cls:
-            scope = Scope(
-                cls,
-                reuse_instances_default=reuse_instances_default,
-                convert_sets_default=convert_sets_default,
-                skip_if_default_default=skip_if_default,
-                skip_if_none_default=skip_if_none,
-            )
+            scope = Scope(cls)
             setattr(cls, SERDE_SCOPE, scope)
+        scope.reuse_instances_default = reuse_instances_default
+        scope.convert_sets_default = convert_sets_default
+        scope.skip_if_default_default = skip_if_default
+        scope.skip_if_none_default = skip_if_none
         scope.transparent = transparent
         scope.se_rename_all = rename_all
         scope.se_plain = (
@@ -357,17 +355,20 @@ def serialize(
 
         return cls
 
+    def wrap(cls: type[T]) -> type[T]:
+        if cls in GENERATION_STACK:
+            return cls
+
+        GENERATION_STACK.append(cls)
+        try:
+            return _wrap(cls)
+        finally:
+            GENERATION_STACK.pop()
+
     if _cls is None:
         return wrap  # type: ignore
 
-    if _cls in GENERATION_STACK:
-        return _cls
-
-    GENERATION_STACK.append(_cls)
-    try:
-        return wrap(_cls)
-    finally:
-        GENERATION_STACK.pop()
+    return wrap(_cls)
 
 
 def is_serializable(instance_or_class: Any) -> bool:
