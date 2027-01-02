@@ -100,6 +100,7 @@ xfail_strict = true
 
 [tool.pyright]
 include = [
+  "bench",
   "examples",
   "serde/core.py",
   "serde/compat.py",
@@ -144,9 +145,10 @@ exclude = [
   "examples/custom_class_serializer.py",
   "examples/global_custom_class_serializer.py",
   "tests/.*",
-  "bench/.*",
 ]
 explicit_package_bases = true
+# The benchmark scripts import each other as top-level modules.
+mypy_path = "bench"
 
 [[tool.mypy.overrides]]
 # to avoid complaints about generic type ndarray
@@ -186,3 +188,5 @@ max-complexity = 30
 "examples/type_numpy_jaxtyping.py" = ["F722"]
 # tests intentionally exercise legacy typing generics (Dict, Set, Union, Optional, ...)
 "tests/**" = ["UP006", "UP007", "UP035", "UP045"]
+# the benchmark classes use Optional and Union on purpose
+"bench/models.py" = ["UP007", "UP045"]
