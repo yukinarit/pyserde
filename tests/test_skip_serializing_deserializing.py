@@ -1,11 +1,19 @@
+# pyright: reportInvalidTypeForm=false
+
 import dataclasses
-from typing import Any, Optional
+import datetime
+import decimal
+import enum
+import pathlib
+import uuid
+from collections import OrderedDict, deque
+from typing import Any, Optional, Union
 
 import pytest
 
 import serde
 
-from .common import format_tuple, formats_except
+from .common import format_dict, format_tuple, formats_except
 
 
 def test_skip_serializing_only() -> None:
@@ -395,3 +403,200 @@ def test_from_tuple_skip_and_init_false() -> None:
     assert serde.from_tuple(Skip, (1, 3)) == Skip(1, 5, 3)
     assert serde.from_tuple(InitFalse, serde.to_tuple(InitFalse(1, 3))) == InitFalse(1, 3)
     assert serde.from_tuple(InitFalse, (1, 3)) == InitFalse(1, 3)
+
+
+class Color(enum.Enum):
+    RED = "red"
+    BLUE = "blue"
+
+
+def default_of(value: Any) -> dict[str, Any]:
+    if type(value).__hash__ is None:
+        return {"default_factory": lambda: value}
+    return {"default": value}
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+@pytest.mark.parametrize(
+    "typ,default,other",
+    [
+        (Color, Color.RED, Color.BLUE),
+        (datetime.datetime, datetime.datetime(2024, 1, 2), datetime.datetime(2025, 1, 2)),
+        (datetime.date, datetime.date(2024, 1, 2), datetime.date(2025, 1, 2)),
+        (decimal.Decimal, decimal.Decimal("1.5"), decimal.Decimal("2")),
+        (pathlib.Path, pathlib.Path("a"), pathlib.Path("b")),
+        (uuid.UUID, uuid.UUID(int=1), uuid.UUID(int=2)),
+        (set[int], {1, 2}, {3}),
+        (frozenset[str], frozenset({"a"}), frozenset({"b"})),
+        (deque[int], deque([1]), deque([2])),
+        (list[Color], [Color.RED], [Color.BLUE]),
+        (tuple[Color, int], (Color.RED, 1), (Color.BLUE, 1)),
+        (dict[str, Color], {"a": Color.RED}, {"a": Color.BLUE}),
+        (Optional[Color], Color.RED, Color.BLUE),
+        (Union[Color, int], Color.RED, 1),
+    ],
+)
+def test_skip_if_default_of_converted_value(
+    se: Any, de: Any, typ: Any, default: Any, other: Any
+) -> None:
+    @serde.serde
+    class OnlyId:
+        id: int
+
+    @serde.serde
+    class Field:
+        id: int
+        some_value: typ = serde.field(**default_of(default), skip_if_default=True)
+
+    @serde.serde(skip_if_default=True, rename_all="camelcase", deny_unknown_fields=True)
+    class Class:
+        id: int
+        some_value: typ = serde.field(**default_of(default))
+
+    @serde.serde
+    class Flattened:
+        inner: Field = serde.field(flatten=True)
+
+    @serde.serde
+    class OptionalFlattened:
+        inner: Optional[Field] = serde.field(default=None, flatten=True)
+
+    only_id = se(OnlyId(1))
+    for skipped in [
+        Field(1),  # pyright: ignore[reportCallIssue]
+        Class(1),  # pyright: ignore[reportCallIssue]
+        Flattened(Field(1)),  # pyright: ignore[reportCallIssue]
+        OptionalFlattened(Field(1)),  # pyright: ignore[reportCallIssue]
+    ]:
+        assert se(skipped) == only_id
+        assert de(type(skipped), only_id) == skipped
+
+    for written in [
+        Field(1, other),
+        Class(1, other),
+        Flattened(Field(1, other)),
+        OptionalFlattened(Field(1, other)),
+    ]:
+        assert se(written) != only_id
+        assert de(type(written), se(written)) == written
+
+
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+@serde.serde
+class Note:
+    x: int
+    text: str = dataclasses.field(default="", compare=False)
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+@pytest.mark.parametrize(
+    "typ,default,other",
+    [
+        (list[Union[Color, bool, int]], [Color.RED, 1], [Color.RED, True]),
+        (set[Union[Color, bool, int]], {Color.RED, 1}, {Color.RED, True}),
+        (
+            list[Union[Color, decimal.Decimal]],
+            [Color.RED, decimal.Decimal("1")],
+            [Color.RED, decimal.Decimal("1.0")],
+        ),
+        (
+            tuple[Color, datetime.datetime],
+            (Color.RED, datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)),
+            (Color.RED, datetime.datetime(2024, 1, 1, 9, tzinfo=KST)),
+        ),
+        (Note, Note(1, "a"), Note(1, "b")),
+    ],
+)
+def test_skip_if_default_keeps_equal_value_that_differs(
+    se: Any, de: Any, typ: Any, default: Any, other: Any
+) -> None:
+    @serde.serde
+    class Foo:
+        v: typ = serde.field(**default_of(default), skip_if_default=True)
+
+    def show(value: Any) -> str:
+        # The order of the items of a set changes from run to run.
+        return repr(sorted(value, key=repr) if isinstance(value, set) else value)
+
+    assert other == default
+    assert show(de(Foo, se(Foo(other))).v) == show(other)
+    assert serde.to_dict(Foo()) == {}  # pyright: ignore[reportCallIssue]
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+@pytest.mark.parametrize(
+    "typ,default,other",
+    [
+        (list[Note], [Note(1, "a")], [Note(1, "b")]),
+        (dict[str, Note], {"k": Note(1, "a")}, {"k": Note(1, "b")}),
+        (tuple[Note, ...], (Note(1, "a"),), (Note(1, "b"),)),
+    ],
+)
+def test_skip_if_default_writes_containers_of_dataclasses(
+    se: Any, de: Any, typ: Any, default: Any, other: Any
+) -> None:
+    @serde.serde
+    class Foo:
+        v: typ = serde.field(**default_of(default), skip_if_default=True)
+
+    for value in [default, other]:
+        assert "v" in serde.to_dict(Foo(value))
+        assert repr(de(Foo, se(Foo(value)))) == repr(Foo(value))
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_dict, format_tuple))
+def test_skip_if_default_with_a_factory_of_another_value(se: Any, de: Any) -> None:
+    today = datetime.date(2024, 1, 1)
+
+    @serde.serde(skip_if_default=True)
+    class Log:
+        day: datetime.date = serde.field(default_factory=lambda: today)
+
+    s = se(Log())
+    today = datetime.date(2024, 1, 2)
+    assert de(Log, s) == Log(datetime.date(2024, 1, 1))
+
+
+def test_skip_if_default_keeps_order_of_ordered_dict() -> None:
+    @serde.serde(skip_if_default=True)
+    class Foo:
+        v: OrderedDict[str, Color] = serde.field(
+            default_factory=lambda: OrderedDict(a=Color.RED, b=Color.BLUE)
+        )
+
+    foo = Foo(OrderedDict(b=Color.BLUE, a=Color.RED))
+    assert serde.from_dict(Foo, serde.to_dict(foo)) == foo
+    assert serde.to_dict(Foo()) == {}
+
+
+def test_skip_if_default_of_values_with_numpy_arrays() -> None:
+    np = pytest.importorskip("numpy")
+
+    @serde.serde(skip_if_default=True)
+    class Foo:
+        # `==` of two such tuples raises an error, because `==` of two arrays is an array.
+        pair: tuple[Color, np.ndarray] = (Color.RED, np.array([1, 2]))
+
+    for array in [[1, 2], [1, 3]]:
+        assert serde.to_dict(Foo((Color.RED, np.array(array)))) == {"pair": ("red", array)}
+
+
+def test_skip_if_default_with_serializer() -> None:
+    @serde.serde
+    class Foo:
+        # The default is compared with what `serializer` returns.
+        a: int = serde.field(default=1, serializer=lambda v: v * 10, skip_if_default=True)
+
+    assert serde.to_dict(Foo(1)) == {"a": 10}
+
+
+def test_skip_if_default_does_not_use_the_value_for_other_predicates() -> None:
+    @serde.serde(skip_if_default=True)
+    class Foo:
+        # A field-level predicate replaces the one of the class, and gets the serialized value.
+        a: Color = serde.field(default=Color.RED, skip_if=lambda v: v == "blue")
+
+    assert serde.to_dict(Foo(Color.RED)) == {"a": "red"}
+    assert serde.to_dict(Foo(Color.BLUE)) == {}
