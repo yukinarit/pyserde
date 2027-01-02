@@ -1355,6 +1355,8 @@ class Renderer:
     class_name: str | None = None
     item_count: int = 1
     """ Number of tuple items the rendered field reads, set by `dataclass` for a flattened one """
+    exact_tuples: bool = False
+    """ Reject a value with more items than the tuple type, so that a Union tries the next type """
 
     def render(self, arg: DeField[Any]) -> str:
         """
@@ -1626,6 +1628,10 @@ class Renderer:
                 inner = arg[i]
                 values.append(self.render(inner))
             # Validate once before indexing individual tuple elements.
+            if self.exact_tuples:
+                size = len(values)
+                check = f"ensure(len({arg.data}) == {size}, 'expected {size} items')"
+                return f"({data}, {check}, ({', '.join(values)},))[2]"
             return f"({data}, ({', '.join(values)},))[1]"
 
     def dict(self, arg: DeField[Any]) -> str:
@@ -2076,7 +2082,7 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
              variable_type_args=None, reuse_instances = {{serde_scope.reuse_instances_default}},
              deserialize_numbers=None):
   errors = []
-  {% for t in union_args %}
+  {% for t, rvalue, is_retry in attempts %}
   {% if is_passthrough(t) -%}
   # A plain primitive that is used as is: no need for the general code below.
   if isinstance(data, {{typename(t)}}):
@@ -2121,11 +2127,15 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     errors.clear()
     return res
   except Exception as e:
+    {% if is_retry -%}
+    pass  # The first attempt has added the reason.
+    {% else -%}
     # The text is made only if no member matches. `e` refers to this frame, which refers to
     # `errors`, so `errors` is cleared before the return to free the errors at once.
     errors.append(
       ({{repr(" Failed to deserialize into " + typename(t) + ": ")}}, e)
     )
+    {% endif -%}
     {% if memoize -%}
     _release_union_results()
     {% endif -%}
@@ -2494,8 +2504,17 @@ def render_union_func(
 ) -> str:
     union_name = f"Union[{', '.join([typename(a) for a in union_args])}]"
 
-    renderer = Renderer(FROM_DICT, cls=cls, suppress_coerce=True)
+    exact = Renderer(FROM_DICT, cls=cls, suppress_coerce=True, exact_tuples=True)
+    lenient = Renderer(FROM_DICT, cls=cls, suppress_coerce=True)
     arg = _union_member_arg
+
+    # If no type has the right length, a tuple type may ignore the extra items, like outside of
+    # a Union. Only the types with a fixed-length tuple are tried again.
+    retries = [
+        t for t in union_args if not _is_leaf(t) and exact.render(arg(t)) != lenient.render(arg(t))
+    ]
+    attempts = [(t, exact.render, False) for t in union_args]
+    attempts += [(t, lenient.render, True) for t in retries]
 
     def is_passthrough(t: Any) -> bool:
         return _is_passthrough(cls, t)
@@ -2503,19 +2522,18 @@ def render_union_func(
     return jinja2_env.get_template("union").render(
         func=union_func_name(UNION_DE_PREFIX, union_args),
         serde_scope=getattr(cls, SERDE_SCOPE),
-        union_args=union_args,
+        attempts=attempts,
         union_name=union_name,
         tagging=tagging,
         is_taggable=Tagging.is_taggable,
         arg=arg,
-        rvalue=renderer.render,
         is_passthrough=is_passthrough,
         is_plain_class=is_plain_class,
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
         repr=repr,
-        memoize=_reads_value_twice(union_args, tagging),
+        memoize=_reads_value_twice([*union_args, *retries], tagging),
     )
 
 

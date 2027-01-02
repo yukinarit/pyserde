@@ -32,6 +32,7 @@ from serde import (
     disabled,
 )
 from serde.json import from_json, to_json
+from serde.toml import to_toml
 
 from .common import all_formats, format_toml, formats_except
 
@@ -1372,3 +1373,55 @@ def test_union_directly_options() -> None:
     typ = Union[Converted, WithDate]
     assert to_dict(Converted({1}), typ) == {"Converted": {"s": [1]}}
     assert to_dict(Converted({1}), typ, convert_sets=False) == {"Converted": {"s": {1}}}
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_union_of_tuples_with_different_lengths(se: Any, de: Any) -> None:
+    @serde
+    class Foo:
+        color: Union[tuple[int, int, int], tuple[int, int, int, int]]
+        points: list[Union[tuple[float, float], tuple[float, float, float]]]
+        names: Optional[Union[tuple[str, str], list[str]]]
+        nested: Union[list[tuple[int, int]], list[tuple[int, int, int]]]
+
+    # The first type must not take the value and drop the items it has no place for.
+    foo = Foo((1, 2, 3, 4), [(1.5, 2.5), (1.5, 2.5, 3.5)], ["a", "b", "c"], [(1, 2, 3)])
+    assert de(Foo, se(foo)) == foo
+    foo = Foo((1, 2, 3), [], ("a", "b"), [(1, 2)])
+    assert de(Foo, se(foo)) == foo
+
+    typ = Union[tuple[int, int], tuple[int, int, int]]
+    if se is not to_toml:  # TOML has no top-level arrays
+        assert de(typ, se((1, 2, 3), typ)) == (1, 2, 3)
+        assert de(typ, se((1, 2), typ)) == (1, 2)
+
+
+def test_union_of_tuples_with_no_matching_length() -> None:
+    @serde
+    class Foo:
+        v: Union[tuple[int, int], tuple[int, int, int]]
+
+    @serde
+    class Bar:
+        v: Union[tuple[int, int], str]
+        w: Union[list[tuple[int, int]], dict[str, tuple[int, int]]]
+
+    # As outside of a Union, the extra items are ignored if no type has the right length.
+    assert from_dict(Foo, {"v": [1, 2, 3, 4]}) == Foo((1, 2))
+    assert from_dict(Bar, {"v": [1, 2, 3], "w": {"a": [1, 2, 3]}}) == Bar((1, 2), {"a": (1, 2)})
+    assert from_dict(Union[tuple[int, int], str], [1, 2, 3]) == (1, 2)
+
+    with pytest.raises(SerdeError, match="Can not deserialize") as e:
+        from_dict(Foo, {"v": [1]})
+    assert str(e.value).count("Failed to deserialize into") == 2
+
+
+def test_union_of_nested_tuples_is_not_exponential() -> None:
+    typ: Any = int
+    data: Any = "x"
+    for _ in range(40):
+        typ = Union[tuple[typ, int], str]
+        data = [data, 1]
+    # Each level is read twice, because the innermost value is wrong.
+    with pytest.raises(SerdeError, match="Can not deserialize"):
+        from_dict(typ, data)
