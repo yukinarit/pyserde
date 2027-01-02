@@ -762,39 +762,8 @@ def {{func}}(obj, reuse_instances = None, convert_sets = None, skip_none = False
 
   {% endif -%}
   res = {}
-  {% for f in fields -%}
-  {% if lvalue(f) and not (f.skip or f.skip_serializing) -%}
-  subres = {{rvalue(f)}}
-  {% if lvalue(f) == '__FLATTEN_DICT__' -%}
-  # Merge flattened dict into result (declared fields take precedence)
-  if subres:
-    for __k, __v in subres.items():
-      if __k not in res:
-        res[__k] = __v
-  {% elif f.skip_if -%}
-  if not {{f.skip_if.name}}(subres):
-    {{lvalue(f)}} = subres
-    {% for line in flattened_skip_if(f) -%}
-    {{line}}
-    {% endfor %}
-  {% elif is_flatten_opt(f) -%}
-  # A flattened field that is None adds no keys, and missing keys deserialize to None
-  if {{f.varname}} is not None:
-    {{lvalue(f)}} = subres
-  {% else -%}
-  if skip_none:
-    if subres is not None:
-      {{lvalue(f)}} = subres
-  else:
-    {{lvalue(f)}} = subres
-  {% endif -%}
-  {% endif %}
-  {% if not (f.skip or f.skip_serializing) and not (f.skip_if and lvalue(f)) -%}
-  {% for line in flattened_skip_if(f) -%}
+  {% for line in field_lines -%}
   {{line}}
-  {% endfor -%}
-  {% endif %}
-
   {% endfor -%}
   return res
 """,
@@ -930,6 +899,7 @@ def render_to_dict(
         TO_DICT,
         legacy_class_serializer,
         suppress_coerce=(not type_check.is_coerce()),
+        serialize_class_var=serialize_class_var,
         class_serializer=class_serializer,
         class_name=typename(cls),
     )
@@ -949,18 +919,16 @@ def render_to_dict(
         )
     else:
         fields = list(sefields(cls, serialize_class_var))
+        field_lines: list[str] = []
+        for f in fields:
+            field_lines.extend(_render_dict_field(f, case, renderer, serialize_class_var))
         return jinja2_env.get_template("dict").render(
             func=TO_DICT,
             serde_scope=serde_scope,
-            fields=fields,
             literal_fields=_literal_fields(fields, lrenderer, case),
+            field_lines=field_lines,
             type_check=type_check,
-            lvalue=lrenderer.render,
             rvalue=renderer.render,
-            is_flatten_opt=_is_flatten_opt,
-            flattened_skip_if=functools.partial(
-                _render_flattened_skip_if, lrenderer=lrenderer, renderer=renderer
-            ),
         )
 
 
@@ -982,46 +950,95 @@ def _literal_fields(
     return pairs
 
 
-def _render_flattened_skip_if(
-    arg: SeField[Any], lrenderer: LRenderer, renderer: Renderer
+def _render_dict_field(
+    f: SeField[Any],
+    case: str | None,
+    renderer: Renderer,
+    serialize_class_var: bool = False,
+    path: str = "",
 ) -> list[str]:
     """
-    Render the lines that write the fields with `skip_if` of a flattened dataclass.
-
-    The other fields are written with one assignment, see `LRenderer.flatten` and
-    `Renderer.dataclass`. A field with `skip_if` needs its own check.
+    Render the statements that write one field (or recursively expanded flattened
+    dataclass fields) into `res` for `to_dict`.
     """
-    if not arg.flatten or arg.serializer:
-        return []
-    inner = arg
-    if is_opt(arg.type):
-        inner = arg[0]
-        inner.name = arg.varname
-    cls = get_dataclass_type(inner.type)
-    if cls is None:
+    if f.skip or f.skip_serializing:
         return []
 
-    # Each flattened class owns its rename_all setting. The regular flatten renderer
-    # creates a renderer for the class it is entering, so conditional assignments must
-    # do the same at every nesting level.
-    child_lrenderer = LRenderer(
-        getattr(cls, SERDE_SCOPE).se_rename_all, lrenderer.serialize_class_var
+    skip_if_name = (
+        (_flattened_skip_if_name(path, f) if path else f.skip_if.name) if f.skip_if else None
     )
-    lines: list[str] = []
-    for f in sefields(cls, lrenderer.serialize_class_var):
-        f.parent = inner
-        if f.skip or f.skip_serializing:
-            continue
-        lvalue = child_lrenderer.render(f)
-        nested = _render_flattened_skip_if(f, child_lrenderer, renderer)
-        if f.skip_if and lvalue and lvalue != "__FLATTEN_DICT__":
-            lines.append(f"subres = {renderer.render(f)}")
-            lines.append(f"if not {_flattened_skip_if_name(inner.varname, f)}(subres):")
-            lines.extend(f"  {line}" for line in [f"{lvalue} = subres", *nested])
-        else:
-            lines.extend(nested)
-    if lines and inner is not arg:
-        return [f"if {arg.varname} is not None:", *(f"  {line}" for line in lines)]
+
+    if f.flatten and is_flatten_dict(f.type):
+        lines = [
+            f"subres = {renderer.render(f)}",
+            "# Merge flattened dict into result (declared fields take precedence)",
+            "if subres:",
+            "  for __k, __v in subres.items():",
+            "    if __k not in res:",
+            "      res[__k] = __v",
+        ]
+        if skip_if_name:
+            return [
+                lines[0],
+                f"if not {skip_if_name}(subres):",
+                *(f"  {line}" for line in lines[1:]),
+            ]
+        return lines
+
+    if f.flatten:
+        is_optional = is_opt(f.type) and not is_bare_opt(f.type)
+        inner = f[0] if is_optional else f
+        cls = get_dataclass_type(inner.type)
+        if cls is not None and not renderer.has_custom_serializer(inner):
+            if is_optional:
+                inner.name = f.name
+                inner.parent = f.parent
+            # Each flattened class owns its rename_all setting, as from_dict reads its keys.
+            child_case = getattr(cls, SERDE_SCOPE).se_rename_all
+            lines = []
+            for cf in sefields(cls, serialize_class_var):
+                cf.parent = inner
+                lines.extend(
+                    _render_dict_field(cf, child_case, renderer, serialize_class_var, inner.varname)
+                )
+            if not lines:
+                return []
+            # Skip redundant wrapper when only skip_if_none is set (covered by `is not None`).
+            if skip_if_name and not (
+                f.skip_if_none
+                and not f.metadata.get("serde_skip_if")
+                and not f.skip_if_default
+                and not f.skip_if_false
+            ):
+                lines = [
+                    f"if not {skip_if_name}({f.varname}):",
+                    *(f"  {line}" for line in lines),
+                ]
+            if is_optional:
+                lines = [
+                    f"if {f.varname} is not None:",
+                    *(f"  {line}" for line in lines),
+                ]
+            return lines
+
+    lval = (
+        LRenderer(case, serialize_class_var).render(f)
+        if f.flatten
+        else f'res["{f.conv_name(case)}"]'
+    )
+    if not lval:
+        return []
+
+    lines = [f"subres = {renderer.render(f)}"]
+    if skip_if_name:
+        lines.append(f"if not {skip_if_name}(subres) and (not skip_none or subres is not None):")
+        lines.append(f"  {lval} = subres")
+    elif f.flatten and is_opt(f.type):
+        lines.append(f"if {f.varname} is not None:")
+        lines.append(f"  {lval} = subres")
+    else:
+        lines.append("if not skip_none or subres is not None:")
+        lines.append(f"  {lval} = subres")
     return lines
 
 
@@ -1129,7 +1146,7 @@ class Renderer:
 
         return self._render_unwrapped(arg)
 
-    def _render_unwrapped(self, arg: SeField[Any]) -> str:
+    def _implemented_methods(self) -> dict[type[Any], int]:
         implemented_methods: dict[type[Any], int] = {}
         class_serializers: Iterable[ClassSerializer] = itertools.chain(
             GLOBAL_CLASS_SERIALIZER, [self.class_serializer] if self.class_serializer else []
@@ -1137,7 +1154,19 @@ class Renderer:
         for n, class_serializer in enumerate(class_serializers):
             for method in class_serializer.__class__.serialize.methods:  # type: ignore
                 implemented_methods[method.signature.types[1]] = n
+        return implemented_methods
 
+    def has_custom_serializer(self, arg: SeField[Any]) -> bool:
+        if arg.serializer and arg.serializer.inner is not default_serializer:
+            return True
+        if arg.serializer:
+            return False
+        implemented = self._implemented_methods()
+        origin = get_origin(arg.type)
+        return arg.type in implemented or (origin is not None and origin in implemented)
+
+    def _render_unwrapped(self, arg: SeField[Any]) -> str:
+        implemented_methods = self._implemented_methods()
         custom_serializer_available = arg.type in implemented_methods
         if custom_serializer_available and not arg.serializer:
             res = f"class_serializers[{implemented_methods[arg.type]}].serialize({arg.varname})"

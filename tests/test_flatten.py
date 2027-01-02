@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Generic, Literal, Optional, TypeVar, Union
 
+from plum import dispatch
 import pytest
 
 from serde import (
+    ClassSerializer,
     SerdeError,
     deserialize,
     field,
@@ -21,6 +23,7 @@ from serde import (
 )
 from serde.json import from_json, to_json
 from serde.msgpack import from_msgpack, to_msgpack
+from serde.toml import from_toml, to_toml
 from serde.yaml import from_yaml, to_yaml
 
 from .common import all_formats, format_toml, format_tuple, formats_except
@@ -1298,3 +1301,138 @@ def test_flatten_tuple_offsets_round_trip(obj: Any, expected: tuple[Any, ...]) -
 )
 def test_flatten_tuple_one_item_per_field(tup: Any, expected: Any) -> None:
     assert from_tuple(type(expected), tup) == expected
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_tuple))
+def test_flatten_skip_none(se: Any, de: Any) -> None:
+    @serde
+    class Inner:
+        c: Optional[int] = None
+        d: int = 1
+
+    @serde
+    class Single:
+        e: Optional[int] = None
+
+    @serde
+    class Outer:
+        a: int
+        inner: Inner = field(flatten=True)
+
+    @serde
+    class OuterOpt:
+        a: int
+        inner: Optional[Inner] = field(default=None, flatten=True)
+        single: Optional[Single] = field(default=None, flatten=True)
+
+    outer = Outer(1, Inner(None, 2))
+    assert to_dict(outer, skip_none=True) == {"a": 1, "d": 2}
+    assert de(Outer, se(outer, skip_none=True)) == outer
+
+    opt = OuterOpt(1, Inner(None, 2), Single(None))
+    assert to_dict(opt, skip_none=True) == {"a": 1, "d": 2}
+    assert to_dict(OuterOpt(1, None, Single(None)), skip_none=True) == {"a": 1}
+    assert de(OuterOpt, se(OuterOpt(1, Inner(None, 2), None), skip_none=True)) == OuterOpt(
+        1, Inner(None, 2), None
+    )
+
+
+def test_flatten_skip_none_rename_all_and_generic() -> None:
+    @serde(rename_all="pascalcase")
+    class Inner:
+        x_y: Optional[int] = None
+        p_q: int = 2
+
+    @serde(rename_all="camelcase", skip_if_none=True)
+    class Outer:
+        a_b: Optional[int] = None
+        inner: Optional[Inner] = field(default=None, flatten=True)
+
+    outer = Outer(a_b=None, inner=Inner(x_y=None, p_q=5))
+    assert to_dict(outer, skip_none=True) == {"PQ": 5}
+    assert to_toml(outer) == "PQ = 5\n"
+    assert from_toml(Outer, to_toml(outer)) == outer
+
+    G = TypeVar("G")
+
+    @serde
+    @dataclass
+    class Box(Generic[G]):
+        v: G
+
+    @serde
+    @dataclass
+    class OptBox(Generic[G]):
+        a: int
+        box: Optional[Box[G]] = field(default=None, flatten=True)
+
+    assert to_dict(OptBox[Optional[int]](1, Box[Optional[int]](None)), skip_none=True) == {"a": 1}
+
+
+def test_flatten_nested_optional_and_nested_dict() -> None:
+    @serde
+    class Deep:
+        x: Optional[int] = None
+        y: int = 3
+
+    @serde
+    class Mid:
+        c: int
+        deep: Optional[Deep] = field(default=None, flatten=True)
+        extra: dict[str, Any] = field(default_factory=dict, flatten=True)
+
+    @serde
+    class Top:
+        a: int
+        mid: Mid = field(flatten=True)
+
+    top_none = Top(1, Mid(2, None))
+    assert to_dict(top_none) == {"a": 1, "c": 2}
+    assert to_dict(top_none, skip_none=True) == {"a": 1, "c": 2}
+    assert from_dict(Top, to_dict(top_none)) == top_none
+
+    top_full = Top(1, Mid(2, Deep(None, 4), {"k": "v"}))
+    assert to_dict(top_full) == {"a": 1, "c": 2, "x": None, "y": 4, "k": "v"}
+    assert to_dict(top_full, skip_none=True) == {"a": 1, "c": 2, "y": 4, "k": "v"}
+    assert from_json(Top, to_json(top_full, skip_none=True)) == top_full
+
+
+def test_flatten_custom_serializer_fallback() -> None:
+    @serde
+    class Inner:
+        c: int
+        d: int
+
+    @serde
+    class WithFieldSerializer:
+        a: int
+        inner: Inner = field(flatten=True, serializer=lambda v: (v.c * 10, v.d * 10))
+
+    class InnerSerializer(ClassSerializer):
+        @dispatch
+        def serialize(self, value: Inner) -> tuple[int, int]:
+            return (value.c * 10, value.d * 10)
+
+    @serde(class_serializer=InnerSerializer())
+    class WithClassSerializer:
+        a: int
+        inner: Inner = field(flatten=True)
+
+    assert to_dict(WithFieldSerializer(1, Inner(2, 3))) == {"a": 1, "c": 20, "d": 30}
+    assert to_dict(WithClassSerializer(1, Inner(2, 3))) == {"a": 1, "c": 20, "d": 30}
+
+
+def test_flatten_field_skip_if() -> None:
+    @serde
+    class Inner:
+        c: Optional[int] = None
+        d: int = 1
+
+    @serde
+    class Outer:
+        a: int
+        inner: Inner = field(flatten=True, skip_if=lambda v: v.d == 0)
+
+    assert to_dict(Outer(1, Inner(2, 0))) == {"a": 1}
+    assert to_dict(Outer(1, Inner(2, 3))) == {"a": 1, "c": 2, "d": 3}
+    assert to_dict(Outer(1, Inner(None, 3)), skip_none=True) == {"a": 1, "d": 3}
