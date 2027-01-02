@@ -510,6 +510,7 @@ def deserialize(
             else coerce_object
         )
         g["deserialize_enum"] = deserialize_enum
+        g["_enum_value_types"] = _enum_value_types
         g["_exists_by_aliases"] = _exists_by_aliases
         g["_get_by_aliases"] = _get_by_aliases
         g["_field_error"] = _field_error
@@ -2107,7 +2108,15 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     fake_dict = {"fake_key": data}
     {% endif %}
 
-    {% if is_primitive(t) or is_none(t) %}
+    {% if is_primitive(t) and is_enum(t) %}
+    # The value of an IntEnum or a StrEnum is a plain int or str. Check its type, because
+    # the Enum also takes a value meant for another member, such as True or "1" for 1.
+    if not (
+        isinstance(fake_dict["fake_key"], {{typename(t)}})
+        or fake_dict["fake_key"].__class__ in _enum_value_types({{typename(t)}})
+    ):
+        raise Exception("Not a type of {{typename(t)}}")
+    {% elif is_primitive(t) or is_none(t) %}
     if not isinstance(fake_dict["fake_key"], {{typename(t)}}):
         raise Exception("Not a type of {{typename(t)}}")
     {% endif %}
@@ -2462,6 +2471,14 @@ def _union_member_arg(t: Any) -> DeField[Any]:
     return DeField(t, datavar="fake_dict", name="fake_key")
 
 
+@functools.cache
+def _enum_value_types(typ: type[enum.Enum]) -> frozenset[type[Any]]:
+    """
+    The types of the values of an Enum.
+    """
+    return frozenset(type(member.value) for member in typ.__members__.values())
+
+
 def _is_passthrough(cls: Any, t: Any) -> bool:
     """
     A primitive member of a Union, like `int` or `str`, whose value is used as is. Then
@@ -2511,6 +2528,7 @@ def render_union_func(
         rvalue=renderer.render,
         is_passthrough=is_passthrough,
         is_plain_class=is_plain_class,
+        is_enum=is_enum,
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,

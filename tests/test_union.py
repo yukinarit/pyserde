@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+import enum
 import logging
 import uuid
 from dataclasses import dataclass
@@ -1372,3 +1373,76 @@ def test_union_directly_options() -> None:
     typ = Union[Converted, WithDate]
     assert to_dict(Converted({1}), typ) == {"Converted": {"s": [1]}}
     assert to_dict(Converted({1}), typ, convert_sets=False) == {"Converted": {"s": {1}}}
+
+
+class StrColor(enum.StrEnum):
+    RED = "red"
+    GREEN = "green"
+
+
+class MixedInColor(str, enum.Enum):  # noqa: UP042
+    RED = "red"
+
+
+class IntColor(enum.IntEnum):
+    RED = 1
+    GREEN = 2
+
+
+class Permission(enum.IntFlag):
+    READ = 1
+    WRITE = 2
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (Union[int, StrColor], StrColor.RED),
+        (Union[StrColor, list[StrColor]], StrColor.RED),
+        (Union[int, MixedInColor], MixedInColor.RED),
+        (Union[list[StrColor], StrColor], [StrColor.RED, StrColor.GREEN]),
+        (Union[IntColor, str], IntColor.GREEN),
+        (Union[IntColor, str], "green"),
+        (Union[StrColor, IntColor], IntColor.GREEN),
+        (Union[Permission, str], Permission.READ | Permission.WRITE),
+        (Optional[Union[StrColor, int]], StrColor.RED),
+        (list[Union[StrColor, int]], [StrColor.RED, 3]),
+        (dict[str, Union[IntColor, str]], {"a": IntColor.RED, "b": "c"}),
+        (tuple[Union[StrColor, int], ...], (StrColor.RED, 3)),
+    ],
+)
+def test_union_with_enum_of_primitive(se: Any, de: Any, typ: Any, value: Any) -> None:
+    @serde
+    class Foo:
+        v: typ
+
+    restored = de(Foo, se(Foo(value)))
+    assert restored == Foo(value)
+    # An IntEnum is equal to its value, so check the types too.
+    assert repr(restored.v) == repr(value)
+
+
+@pytest.mark.parametrize(
+    "typ,data,expected",
+    [
+        (Union[int, StrColor], '"red"', StrColor.RED),
+        (Union[IntColor, str], "1", IntColor.RED),
+        # The first member that takes the value is used.
+        (Union[int, IntColor], "1", 1),
+        # Not a member of the Enum: try the next type.
+        (Union[StrColor, str], '"blue"', "blue"),
+        (Union[IntColor, int], "3", 3),
+        # Another type than the values of the Enum, even if it is equal or can be converted.
+        (Union[IntColor, bool], "true", True),
+        (Union[IntColor, float], "1.0", 1.0),
+        (Union[IntColor, str], '"1"', "1"),
+    ],
+)
+def test_union_with_enum_of_primitive_top_level(typ: Any, data: str, expected: Any) -> None:
+    restored = from_json(typ, data)
+    assert restored == expected
+    assert type(restored) is type(expected)
+
+    with pytest.raises(SerdeError, match="Not a type of StrColor"):
+        from_json(Union[int, StrColor], "1.5")
