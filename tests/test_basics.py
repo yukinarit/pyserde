@@ -819,6 +819,14 @@ def test_rename_and_alias() -> None:
     assert ff.a == 10
 
 
+def test_rename_all_unknown_case() -> None:
+    with pytest.raises(serde.SerdeError, match="Unknown case type: camel_case"):
+
+        @serde.serde(rename_all="camel_case")
+        class Foo:
+            int_field: int
+
+
 def test_rename_all_and_alias() -> None:
     @serde.serde(rename_all="pascalcase")
     class Foo:
