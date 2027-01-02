@@ -87,6 +87,11 @@ TYPE_CHECK = "typecheck"
 UNION_SE_PREFIX = "union_se"
 UNION_DE_PREFIX = "union_de"
 
+"""
+Member types of the union held by a union wrapper class
+"""
+SERDE_UNION_ARGS = "__serde_union_args__"
+
 LITERAL_DE_PREFIX = "literal_de"
 
 SETTINGS = {"debug": False}
@@ -201,6 +206,9 @@ class Cache:
         )
         wrapper = dataclasses.make_dataclass(class_name, [("v", union_cls)])
         serde.serde(wrapper, tagging=tagging)
+        # The generated functions are named after the members of the resolved field type,
+        # which has no Annotated.
+        setattr(wrapper, SERDE_UNION_ARGS, list(type_args(get_type_hints(wrapper)["v"])))
         self.classes[cache_key] = wrapper
         return wrapper
 
@@ -210,10 +218,9 @@ class Cache:
         """
         Serialize the specified Union into dict or tuple.
         """
-        union_cls, _ = _extract_from_with_tagging(cls)
         wrapper = self._get_union_class(cls)
         scope: Scope = getattr(wrapper, SERDE_SCOPE)
-        func_name = union_func_name(UNION_SE_PREFIX, list(type_args(union_cls)))
+        func_name = union_func_name(UNION_SE_PREFIX, getattr(wrapper, SERDE_UNION_ARGS))
         return scope.funcs[func_name](obj, False, convert_sets, skip_none)
 
     def deserialize_union(
@@ -228,7 +235,7 @@ class Cache:
         union_cls, _ = _extract_from_with_tagging(cls)
         wrapper = self._get_union_class(cls)
         scope: Scope = getattr(wrapper, SERDE_SCOPE)
-        func_name = union_func_name(UNION_DE_PREFIX, list(type_args(union_cls)))
+        func_name = union_func_name(UNION_DE_PREFIX, getattr(wrapper, SERDE_UNION_ARGS))
         return cast(
             T,
             scope.funcs[func_name](

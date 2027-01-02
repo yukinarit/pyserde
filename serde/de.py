@@ -948,9 +948,16 @@ def from_obj(
     # A PEP 695 type alias (``type T = Foo | Bar``) is a TypeAliasType, not the
     # aliased type itself, so unwrap it to recognize e.g. a union. A NewType over a
     # non-primitive type (``NewType("Items", list[Item])``) is unwrapped to its supertype
-    # in the same way. Loop, because an alias or a NewType can wrap another one.
-    while is_pep695_type_alias(c) or is_new_type_container(c):
-        c = unwrap_type_alias(c)
+    # in the same way. ``Annotated[T, ...]`` is ``T``: calling it would build ``T`` from
+    # the data without deserializing its items or fields. Loop, because an alias, a
+    # NewType or an Annotated can wrap another one.
+    while True:
+        if typing.get_origin(c) is typing.Annotated:
+            c = typing.get_args(c)[0]
+        elif is_pep695_type_alias(c) or is_new_type_container(c):
+            c = unwrap_type_alias(c)
+        else:
+            break
 
     # It is possible that the parser already generates the correct data type requested
     # by the caller. Hence, it should be checked early to avoid doing anymore work.

@@ -2207,3 +2207,33 @@ def test_set_in_class_in_generic_field(se: Any, de: Any) -> None:
     assert isinstance(v["s"], (list, tuple))  # from_msgpack returns tuples
     assert list(v["s"]) == [1]
     assert serde.to_dict(AnyBox(Foo({1}, 3)), convert_sets=False) == {"v": {"s": {1}, "o": 3}}
+
+
+@pytest.mark.parametrize("se,de", formats_except(format_toml, format_pickle))
+def test_top_level_annotated(se: Any, de: Any) -> None:
+    @serde.serde
+    class Foo:
+        i: int
+
+    foos = [Foo(1), Foo(2)]
+    assert de(Annotated[list[Foo], "metadata"], se(foos)) == foos
+    assert de(list[Annotated[Foo, "metadata"]], se(foos)) == foos
+    assert de(Optional[Annotated[Foo, "metadata"]], se(Foo(1))) == Foo(1)
+    assert de(Annotated[Foo, "metadata"], se(Foo(1))) == Foo(1)
+    assert de(Annotated[Optional[Foo], "metadata"], se(None)) is None
+    assert de(dict[str, Annotated[Foo, "metadata"]], se({"a": Foo(1)})) == {"a": Foo(1)}
+
+
+def test_union_with_annotated_member() -> None:
+    @serde.serde
+    class Foo:
+        i: int
+
+    @serde.serde
+    class Bar:
+        s: str
+
+    cls: Any = Union[Annotated[Foo, "metadata"], Bar]
+    for value in (Foo(1), Bar("x")):
+        assert serde.from_dict(cls, serde.to_dict(value, cls)) == value
+    assert serde.from_dict(Annotated[Union[Foo, Bar], "metadata"], {"Bar": {"s": "x"}}) == Bar("x")
