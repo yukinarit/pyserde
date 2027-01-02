@@ -291,6 +291,7 @@ def serialize(
         g["serde_scope"] = scope
         g["SerdeError"] = SerdeError
         g["enum_value"] = enum_value
+        g["literal_value"] = literal_value
         g["is_dataclass"] = is_dataclass
         g["typename"] = typename  # used in union functions
         g["is_instance"] = is_instance  # used in union functions
@@ -1427,6 +1428,8 @@ class Renderer:
         return f"{copy} if {{{', '.join(types)}}}.issuperset(map(type, {values})) else {comp}"
 
     def literal(self, arg: SeField[Any]) -> str:
+        if any(isinstance(a, enum.Enum) for a in type_args(arg.type)):
+            return f"literal_value({arg.varname})"
         return f"{arg.varname}"
 
 
@@ -1473,3 +1476,10 @@ def enum_value(cls: Any, e: Any) -> Any:
             return v
     else:
         return cls(e).value
+
+
+def literal_value(v: Any) -> Any:
+    """
+    Helper function to get the value to serialize for a `Literal` with enum members.
+    """
+    return enum_value(type(v), v) if isinstance(v, enum.Enum) else v

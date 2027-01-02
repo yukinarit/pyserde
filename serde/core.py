@@ -6,21 +6,32 @@ from __future__ import annotations
 import dataclasses
 import enum
 import functools
+import itertools
 import logging
 import re
 import types
+import weakref
 import casefy
 from dataclasses import dataclass
 
 from beartype.door import is_bearable
-from collections import deque, Counter
-from collections.abc import Mapping, Sequence, MutableSequence, Set, Callable, Hashable
+from collections import defaultdict, deque, Counter
+from collections.abc import (
+    Mapping,
+    Sequence,
+    MutableSequence,
+    Set,
+    Callable,
+    Hashable,
+    Iterator,
+)
 from typing import (
     overload,
     TypeVar,
     Generic,
     Any,
     Protocol,
+    get_args,
     get_type_hints,
     cast,
 )
@@ -993,7 +1004,54 @@ def union_func_name(prefix: str, union_args: Sequence[Any]) -> str:
     >>> union_func_name("union_se", [int, list[str], IPv4Address])
     'union_se_int_list_str__IPv4Address'
     """
-    return re.sub(r"[^A-Za-z0-9]", "_", f"{prefix}_{'_'.join([typename(e) for e in union_args])}")
+
+    def arg_name(typ: Any) -> str:
+        # Different enums can have the same name, so tell them apart, as in a Literal.
+        return "_".join([typename(typ), *(enum_key(e) for e in literal_enums(typ))])
+
+    return re.sub(r"[^A-Za-z0-9]", "_", f"{prefix}_{'_'.join(arg_name(e) for e in union_args)}")
+
+
+_ENUM_NUMBERS: weakref.WeakKeyDictionary[type[enum.Enum], int] = weakref.WeakKeyDictionary()
+_ENUM_COUNTERS: defaultdict[str, Iterator[int]] = defaultdict(functools.partial(itertools.count, 1))
+
+
+def enum_key(typ: type[enum.Enum]) -> str:
+    """
+    Get a key that is different for each enum, even if they have the same name. Enums with the same
+    name are numbered in the order they are first used, so the generated code is the same in every
+    run, unlike with `id`.
+
+    >>> def make() -> type[enum.Enum]:
+    ...     class EnumKeyExample(enum.Enum):
+    ...         A = 1
+    ...     return EnumKeyExample
+    >>> first, second = make(), make()
+    >>> enum_key(first), enum_key(second), enum_key(first)
+    ('EnumKeyExample_1', 'EnumKeyExample_2', 'EnumKeyExample_1')
+    """
+    name = typename(typ)
+    number = _ENUM_NUMBERS.get(typ)
+    if number is None:
+        number = _ENUM_NUMBERS.setdefault(typ, next(_ENUM_COUNTERS[name]))
+    return f"{name}_{number}"
+
+
+def literal_enums(typ: Any) -> list[type[enum.Enum]]:
+    """
+    Get the enums that have members in a `Literal`, at any depth of the type.
+
+    >>> from typing import Literal
+    >>> class Kind(enum.Enum):
+    ...     TEXT = "text"
+    >>> literal_enums(dict[str, Literal[Kind.TEXT, "other"]])
+    [<enum 'Kind'>]
+    >>> literal_enums(list[Kind])
+    []
+    """
+    if is_literal(typ):
+        return list(dict.fromkeys(type(a) for a in get_args(typ) if isinstance(a, enum.Enum)))
+    return list(dict.fromkeys(e for a in get_args(typ) for e in literal_enums(a)))
 
 
 def literal_func_name(literal_args: Sequence[Any]) -> str:
@@ -1006,10 +1064,15 @@ def literal_func_name(literal_args: Sequence[Any]) -> str:
     >>> literal_func_name(["r", "w", "a", "x", "r+", "w+", "a+", "x+"])
     'literal_de_r_str_w_str_a_str_x_str_r__str_w__str_a__str_x__str'
     """
+
+    def arg_name(a: Any) -> str:
+        if isinstance(a, enum.Enum):
+            # Different enums can have the same name, so tell them apart.
+            return f"{a.name}_{enum_key(type(a))}"
+        return f"{a}_{typename(type(a))}"
+
     return re.sub(
-        r"[^A-Za-z0-9]",
-        "_",
-        f"{LITERAL_DE_PREFIX}_{'_'.join(f'{a}_{typename(type(a))}' for a in literal_args)}",
+        r"[^A-Za-z0-9]", "_", f"{LITERAL_DE_PREFIX}_{'_'.join(arg_name(a) for a in literal_args)}"
     )
 
 
@@ -1252,6 +1315,26 @@ def deserialize_enum(typ: type[enum.Enum], value: Any) -> enum.Enum:
                 except (ValueError, KeyError, TypeError):
                     continue
         raise
+
+
+def deserialize_literal(literal_args: Sequence[Any], value: Any) -> Any:
+    """
+    Get the value of a `Literal` from a deserialized value.
+
+    * `literal_args`: arguments of the Literal. Enum members are read from their values.
+    """
+    if value in [a for a in literal_args if not isinstance(a, enum.Enum)]:
+        return value
+    members = [a for a in literal_args if isinstance(a, enum.Enum)]
+    for typ in dict.fromkeys(type(m) for m in members):
+        try:
+            member = deserialize_enum(typ, value)
+        except Exception:
+            continue
+        if any(member is m for m in members):
+            return member
+    names = ", ".join(repr(a) for a in literal_args)
+    raise SerdeError(f"Can not deserialize {value!r} as Literal[{names}].")
 
 
 def coerce_object(

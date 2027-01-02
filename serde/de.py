@@ -94,6 +94,8 @@ from .core import (
     add_func,
     coerce_object,
     deserialize_enum,
+    deserialize_literal,
+    literal_enums,
     strict,
     get_transparent_field,
     has_default,
@@ -510,6 +512,7 @@ def deserialize(
             else coerce_object
         )
         g["deserialize_enum"] = deserialize_enum
+        g["deserialize_literal"] = deserialize_literal
         g["_exists_by_aliases"] = _exists_by_aliases
         g["_get_by_aliases"] = _get_by_aliases
         g["_field_error"] = _field_error
@@ -554,19 +557,18 @@ def deserialize(
         # render all union functions
         for union in iter_unions(cls, skip_metadata_key="serde_deserializer"):
             union_args = type_args(union)
-            add_func(
-                scope,
-                union_func_name(UNION_DE_PREFIX, union_args),
-                render_union_func(cls, union_args, tagging),
-                g,
-            )
+            func_name = union_func_name(UNION_DE_PREFIX, union_args)
+            if any(literal_enums(t) for t in union_args):
+                g[f"{func_name}_args"] = union_args
+            add_func(scope, func_name, render_union_func(cls, union_args, tagging), g)
 
         # render literal functions
         for literal in iter_literals(cls, skip_metadata_key="serde_deserializer"):
             literal_args = type_args(literal)
-            add_func(
-                scope, literal_func_name(literal_args), render_literal_func(cls, literal_args), g
-            )
+            func_name = literal_func_name(literal_args)
+            # Enum members can't be written in the generated code, so it reads them from here.
+            g[f"{func_name}_args"] = literal_args
+            add_func(scope, func_name, render_literal_func(cls, literal_args), g)
 
         # Collect default values and default factories used in the generated code.
         for f in defields(cls):
@@ -1018,9 +1020,7 @@ def from_obj(
             res = o
         elif is_literal(c):
             # The same check and error as the literal function of a field.
-            if o not in type_args(c):
-                raise SerdeError(f"Can not deserialize {o!r} as {typename(c)}.")
-            res = o
+            res = deserialize_literal(type_args(c), o)
         else:
             res = cast(Any, c)(o)
 
@@ -2114,6 +2114,9 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
     res = {{rvalue(arg(t))}}
     {% if is_plain_class(t) -%}
     ensure(isinstance(res, {{typename(t)}}), "object is not of type '{{typename(t)}}'")
+    {% elif literal_enums(t) -%}
+    ensure(is_bearable(res, {{func}}_args[{{loop.index0}}]),
+           {{repr("object is not of type '" + typename(t) + "'")}})
     {% else -%}
     ensure(is_bearable(res, {{typename(t)}}),
            {{repr("object is not of type '" + typename(t) + "'")}})
@@ -2145,9 +2148,13 @@ def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=Non
 def {{func}}(cls=cls, maybe_generic=None, maybe_generic_type_vars=None, data=None,
              variable_type_args=None, reuse_instances = {{serde_scope.reuse_instances_default}},
              deserialize_numbers=None):
+  {%- if has_enum %}
+  return deserialize_literal({{func}}_args, data)
+  {%- else %}
   if data in ({%- for v in literal_args -%}{{repr(v)}},{%- endfor -%}):
     return data
   raise SerdeError("Can not deserialize " + repr(data) + {{repr(" as " + literal_name + ".")}})
+  {%- endif %}
   """,
         }
     )
@@ -2514,6 +2521,7 @@ def render_union_func(
         is_primitive=is_primitive,
         is_none=is_none,
         typename=typename,
+        literal_enums=literal_enums,
         repr=repr,
         memoize=_reads_value_twice(union_args, tagging),
     )
@@ -2591,6 +2599,7 @@ def render_literal_func(
         serde_scope=getattr(cls, SERDE_SCOPE),
         literal_args=literal_args,
         literal_name=literal_name,
+        has_enum=any(isinstance(a, enum.Enum) for a in literal_args),
         tagging=tagging,
         is_taggable=Tagging.is_taggable,
         repr=repr,

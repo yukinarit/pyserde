@@ -302,7 +302,9 @@ def typename(typ: Any, with_typing_module: bool = False) -> str:
 
 
 def stringify_literal(v: Any) -> str:
-    if isinstance(v, str):
+    if isinstance(v, enum.Enum):
+        return f"{typename(type(v))}.{v.name}"
+    elif isinstance(v, str):
         return repr(v)
     else:
         return str(v)
@@ -520,7 +522,7 @@ def iter_literals(cls: type[Any], skip_metadata_key: str | None = None) -> list[
 
     Dataclass fields that have `skip_metadata_key` in their metadata are not traversed.
     """
-    lst: set[type[Any] | Any] = set()
+    lst: dict[type[Any] | Any, None] = {}  # A dict keeps the order, unlike a set
     stack: list[TypeLike] = []  # To prevent infinite recursion
 
     def recursive(cls: type[Any] | Any) -> None:
@@ -532,7 +534,7 @@ def iter_literals(cls: type[Any], skip_metadata_key: str | None = None) -> list[
             return
 
         if is_literal(cls):
-            lst.add(cls)
+            lst[cls] = None
         elif is_union(cls):
             for arg in type_args(cls):
                 recursive(arg)

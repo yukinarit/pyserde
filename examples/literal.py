@@ -1,3 +1,4 @@
+import enum
 from serde.compat import SerdeError
 from typing import Literal
 
@@ -9,6 +10,17 @@ from serde.json import from_json, to_json
 class Foo:
     i: Literal[1, 2]
     s: Literal["a", "b"]
+
+
+class Kind(enum.Enum):
+    TEXT = "text"
+    IMAGE = "image"
+
+
+@serde
+class Message:
+    kind: Literal[Kind.TEXT]
+    body: str
 
 
 def main() -> None:
@@ -29,6 +41,19 @@ def main() -> None:
         from_json(Foo, u)
     except SerdeError as err:
         print(f"Cannot parse '{u}' as Foo: {err}")
+
+    # An enum member is written as its value.
+    m = Message(Kind.TEXT, "hello")
+    print(f"Into Json: {to_json(m)}")
+
+    v = '{"kind": "text", "body": "hello"}'
+    print(f"From Json: {from_json(Message, v)}")
+
+    w = '{"kind": "image", "body": "hello"}'
+    try:
+        from_json(Message, w)
+    except SerdeError as err:
+        print(f"Cannot parse '{w}' as Message: {err}")
 
 
 if __name__ == "__main__":
