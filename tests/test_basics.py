@@ -455,6 +455,51 @@ def test_enum_heterogeneous_tuple_member(se: Any, de: Any) -> None:
         assert de(C, se(C(member))) == C(member)
 
 
+class TopLevelEnum(enum.Enum):
+    NAME = "alice"
+    AGE = 30
+    PAIR = ("x", "y")
+
+
+class TopLevelIntEnum(enum.IntEnum):
+    ONE = 1
+
+
+@pytest.mark.parametrize("se,de", (format_dict + format_json + format_yaml))
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (TopLevelEnum, TopLevelEnum.PAIR),
+        (list[TopLevelEnum], [TopLevelEnum.PAIR, TopLevelEnum.NAME]),
+        (Optional[TopLevelEnum], TopLevelEnum.PAIR),
+        (dict[str, TopLevelEnum], {"a": TopLevelEnum.PAIR}),
+        (dict[TopLevelEnum, int], {TopLevelEnum.NAME: 1, TopLevelEnum.AGE: 2}),
+        (dict[TopLevelIntEnum, str], {TopLevelIntEnum.ONE: "a"}),
+        (defaultdict[TopLevelIntEnum, str], defaultdict(str, {TopLevelIntEnum.ONE: "a"})),
+        (OrderedDict[TopLevelIntEnum, str], OrderedDict({TopLevelIntEnum.ONE: "a"})),
+        (Counter[TopLevelIntEnum], Counter({TopLevelIntEnum.ONE: 2})),
+    ],
+)
+def test_enum_top_level(se: Any, de: Any, typ: Any, value: Any) -> None:
+    # The same values as in a field of a class.
+    assert de(typ, se(value)) == value
+
+
+def test_enum_top_level_str_of_int_member() -> None:
+    assert serde.from_dict(TopLevelIntEnum, "1") == TopLevelIntEnum.ONE
+
+
+@pytest.mark.parametrize("se,de", (format_dict + format_json + format_yaml))
+@pytest.mark.parametrize("value", [TopLevelEnum.NAME, TopLevelEnum.PAIR, "other"])
+def test_enum_top_level_union(se: Any, de: Any, value: Any) -> None:
+    assert de(Union[TopLevelEnum, str], se(value)) == value
+
+
+def test_enum_top_level_wrong_value() -> None:
+    with pytest.raises(serde.SerdeError, match="'99' is not a valid TopLevelEnum"):
+        serde.from_dict(dict[TopLevelEnum, int], {"99": 1})
+
+
 @pytest.mark.parametrize("se,de", (format_dict + format_json + format_yaml))
 def test_enum_heterogeneous_numeric_key(se: Any, de: Any) -> None:
     # Regression: a numeric member that is not the first member arrives as a
