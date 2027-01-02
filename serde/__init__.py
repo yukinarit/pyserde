@@ -100,6 +100,7 @@ def serde(
     class_serializer: ClassSerializer | None = None,
     class_deserializer: ClassDeserializer | None = None,
     deny_unknown_fields: bool = False,
+    rename: str | None = None,
 ) -> type[T]: ...
 
 
@@ -120,6 +121,7 @@ def serde(
     class_serializer: ClassSerializer | None = None,
     class_deserializer: ClassDeserializer | None = None,
     deny_unknown_fields: bool = False,
+    rename: str | None = None,
 ) -> Callable[[type[T]], type[T]]: ...
 
 
@@ -140,6 +142,7 @@ def serde(
     class_serializer: ClassSerializer | None = None,
     class_deserializer: ClassDeserializer | None = None,
     deny_unknown_fields: bool = False,
+    rename: str | None = None,
 ) -> Any:
     """
     serde decorator. Keyword arguments are passed in `serialize` and `deserialize`.
@@ -162,6 +165,7 @@ def serde(
             type_check=type_check,
             serialize_class_var=serialize_class_var,
             class_serializer=class_serializer,
+            rename=rename,
         )
         deserialize(
             cls,
@@ -178,6 +182,7 @@ def serde(
             serialize_class_var=serialize_class_var,
             class_deserializer=class_deserializer,
             deny_unknown_fields=deny_unknown_fields,
+            rename=rename,
         )
         return cls
 
