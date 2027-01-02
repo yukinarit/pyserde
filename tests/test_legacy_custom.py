@@ -2,8 +2,9 @@
 Tests for custom serializer/deserializer.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 import pytest
 
@@ -12,12 +13,15 @@ from serde import (
     default_deserializer,
     default_serializer,
     field,
+    from_dict,
     from_tuple,
     serde,
+    to_dict,
     to_tuple,
     SerdeError,
 )
 from serde.json import from_json, to_json
+from .common import all_formats
 
 
 def test_legacy_custom_class_serializer() -> None:
@@ -132,3 +136,40 @@ def test_override_by_default_serializer() -> None:
 
     assert to_tuple(f) == (10, "01/01/21", datetime(2021, 1, 1, 0, 0))
     assert f == from_tuple(Foo, to_tuple(f))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_default_markers_keep_type_walk(se: Any, de: Any) -> None:
+    """`default_*` markers opt back into codegen, so inner dataclasses, unions,
+    and literals on those fields must still be walked."""
+
+    def skip(_cls: Any, _o: Any) -> Any:
+        raise SerdeSkip()
+
+    @dataclass
+    class Inner:
+        x: Union[int, str]
+
+    @dataclass
+    class FlatInner:
+        y: int
+
+    @serde(serializer=skip, deserializer=skip)
+    class Foo:
+        u: Union[int, str] = field(serializer=default_serializer, deserializer=default_deserializer)
+        k: Literal["a", "b"] = field(
+            serializer=default_serializer, deserializer=default_deserializer
+        )
+        inner: Optional[Inner] = field(
+            serializer=default_serializer, deserializer=default_deserializer
+        )
+        flat: FlatInner = field(
+            flatten=True, serializer=default_serializer, deserializer=default_deserializer
+        )
+
+    f = Foo("x", "a", Inner(1), FlatInner(2))
+    assert de(Foo, se(f)) == f
+
+    # None is not representable in every format (e.g. Toml), so check the dict path.
+    f_none = Foo(2, "b", None, FlatInner(3))
+    assert from_dict(Foo, to_dict(f_none)) == f_none
