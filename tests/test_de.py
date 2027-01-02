@@ -8,6 +8,7 @@ from typing_extensions import TypeAliasType
 from serde import serde, SerdeError, field
 from serde.json import from_json
 from serde.de import deserialize, from_obj, from_dict, Renderer, DeField
+from .common import all_formats, format_toml, format_tuple
 
 
 def test_from_obj() -> None:
@@ -585,3 +586,145 @@ def test_from_dict_native_datetime() -> None:
     data = {"d": foo.d, "dt": foo.dt, "t": foo.t}
     assert from_dict(Foo, data, reuse_instances=False) == foo
     assert from_dict(Foo, data, reuse_instances=True) == foo
+
+
+def test_require_optional_fields() -> None:
+    from dataclasses import dataclass
+
+    @deserialize(require_optional_fields=True)
+    @dataclass
+    class Required:
+        value: Optional[int]
+        other: Optional[int] = None
+        items: list[int] | None = field(default_factory=list)
+
+    assert from_dict(Required, {"value": None}) == Required(None, None, [])
+    assert from_dict(Required, {"value": 0, "items": None}) == Required(0, None, None)
+    message = "missing required field 'value' while deserializing Required"
+    with pytest.raises(SerdeError, match=message):
+        from_dict(Required, {})
+
+    @serde
+    class Default:
+        value: Optional[int]
+
+    assert from_dict(Default, {}) == Default(None)
+
+
+def test_require_optional_fields_aliases() -> None:
+    @serde(require_optional_fields=True, rename_all="camelcase", deny_unknown_fields=True)
+    class Record:
+        some_value: int | None = field(alias=["old"])
+        other_value: int | str | None = field(rename="other", alias=["previous"])
+
+    assert from_dict(Record, {"old": None, "previous": "x"}) == Record(None, "x")
+    assert from_dict(Record, {"someValue": None, "old": 1, "other": None}) == Record(None, None)
+    with pytest.raises(SerdeError, match="missing required field 'someValue'"):
+        from_dict(Record, {"other": 1})
+    with pytest.raises(SerdeError, match="missing required field 'other'"):
+        from_dict(Record, {"old": 1})
+    with pytest.raises(SerdeError, match="unknown fields"):
+        from_dict(Record, {"old": 1, "previous": None, "extra": 2})
+
+
+def test_require_optional_fields_nested() -> None:
+    from typing import Generic, TypeVar
+
+    T = TypeVar("T")
+
+    @serde(require_optional_fields=True)
+    class Item:
+        value: Optional[int]
+
+    @serde
+    class Outer:
+        item: Item = field(flatten=True)
+
+    assert from_dict(Outer, {"value": None}) == Outer(Item(None))
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_dict(Outer, {})
+
+    @serde(require_optional_fields=True)
+    class Box(Generic[T]):
+        value: Optional[T]
+
+    assert from_json(list[Box[int]], '[{"value": 2}]') == [Box(2)]
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_json(list[Box[int]], "[{}]")
+
+
+def test_require_optional_fields_custom_deserializer() -> None:
+    @serde(require_optional_fields=True)
+    class Foo:
+        value: Optional[int] = field(deserializer=lambda v: 1 if v is None else v)
+
+    assert from_dict(Foo, {"value": None}) == Foo(1)
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_dict(Foo, {})
+
+
+def test_require_optional_fields_none() -> None:
+    @serde(require_optional_fields=True)
+    class Foo:
+        value: None
+
+    assert from_dict(Foo, {"value": None}) == Foo(None)
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_dict(Foo, {})
+
+
+def test_require_optional_fields_flattened_optional_class() -> None:
+    @serde
+    class Child:
+        value: int
+
+    @serde(require_optional_fields=True)
+    class Parent:
+        child: Optional[Child] = field(flatten=True)
+
+    # A flattened class has no key of its own.
+    assert from_dict(Parent, {}) == Parent(None)
+    assert from_dict(Parent, {"value": 1}) == Parent(Child(1))
+
+
+@pytest.mark.parametrize("se,de", all_formats)
+def test_require_optional_fields_formats(se: Any, de: Any) -> None:
+    @serde(require_optional_fields=True)
+    class Foo:
+        value: Optional[int]
+
+    assert de(Foo, se(Foo(1))) == Foo(1)
+    if (se, de) not in format_toml:
+        assert de(Foo, se(Foo(None))) == Foo(None)
+    if (se, de) not in format_tuple:
+        with pytest.raises(SerdeError, match="missing required field 'value'"):
+            de(Foo, se({}))
+
+
+def test_require_optional_fields_skip_none() -> None:
+    from serde import to_dict
+
+    @serde(require_optional_fields=True)
+    class Foo:
+        value: Optional[int]
+
+    # skip_none leaves the key out, so the class cannot read its own output back.
+    with pytest.raises(SerdeError, match="missing required field 'value'"):
+        from_dict(Foo, to_dict(Foo(None), skip_none=True))
+
+
+def test_require_optional_fields_class_scope() -> None:
+    @serde
+    class Child:
+        value: Optional[int]
+
+    @serde(require_optional_fields=True)
+    class Parent:
+        child: Optional[Child]
+        ignored: Optional[int] = field(skip_deserializing=True, default=None)
+
+    assert from_dict(Parent, {"child": {}}) == Parent(Child(None))
+    with pytest.raises(SerdeError, match="missing required field 'child'"):
+        from_dict(Parent, {})
+    deserialize(Parent, require_optional_fields=False)
+    assert from_dict(Parent, {}) == Parent(None)

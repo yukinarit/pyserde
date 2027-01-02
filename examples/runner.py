@@ -46,6 +46,7 @@ def run_all() -> None:
     import recursive_union
     import rename
     import rename_all
+    import require_optional_fields
     import simple
     import skip
     import skip_if_none
@@ -130,6 +131,7 @@ def run_all() -> None:
     run(plain_dataclass)
     run(plain_dataclass_class_attribute)
     run(deny_unknown_fields)
+    run(require_optional_fields)
     run(msg_pack)
     run(primitive_subclass)
     run(kw_only)
