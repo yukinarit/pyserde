@@ -9,6 +9,7 @@ Field attributes are options to customize (de)serialization behaviour for a fiel
 `default` and `default_factory` work as expected. If a field has `default` or `default_factory` attribute, it behaves like an optional field. If the field is found in the data, the value is fetched from the data and set in the deserialized object. If the field is not found in the data, the specified default value is set in the deserialized object.
 
 ```python
+@serde
 class Foo:
     a: int = 10
     b: int = field(default=10)  # same as field "a"

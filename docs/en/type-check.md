@@ -21,11 +21,8 @@ foo = Foo(10)
 
 you get an error
 ```python
-beartype.roar.BeartypeCallHintParamViolation: Method __main__.Foo.__init__() parameter s=10 violates type hint <class 'str'>, as int 10 not instance of str.
+serde.compat.SerdeError: Method __main__.Foo.__init__() parameter s=10 violates type hint <class 'str'>, as int 10 not instance of str.
 ```
-
-!!! note
-    beartype exception instead of SerdeError is raised from constructor because beartype does not provide post validation hook as of Feb. 2024.
 
 similarly, if you call (de)serialize APIs with wrong type of object,
 
@@ -124,7 +121,7 @@ to that dataclass's own `type_check` setting.
 This is the default behavior until pyserde v0.8.3 and v0.9.x. No type coercion or checks are run. Even if a user puts a wrong value, pyserde doesn't complain anything.
 
 ```python
-@serde
+@serde(type_check=disabled)
 class Foo:
     s: str
 

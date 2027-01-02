@@ -26,11 +26,8 @@ foo = Foo(10)
 
 以下のエラーが発生します。
 ```python
-beartype.roar.BeartypeCallHintParamViolation: Method __main__.Foo.__init__() parameter s=10 violates type hint <class 'str'>, as int 10 not instance of str.
+serde.compat.SerdeError: Method __main__.Foo.__init__() parameter s=10 violates type hint <class 'str'>, as int 10 not instance of str.
 ```
-
-!!! note
-    2024年2月時点でbeartypeは検証フックを提供していないため、コンストラクターからはSerdeErrorではなくbeartypeの例外が発生します。
 
 同様に、間違った型のオブジェクトで（デ）シリアライズAPIを呼び出すと、
 
@@ -125,7 +122,7 @@ pyserde は、シリアライズとデシリアライズのどちらでも、プ
 利用者が間違った値を入力しても、pyserdeは型の不整合を無視して処理を続行します。
 
 ```python
-@serde
+@serde(type_check=disabled)
 class Foo:
     s: str
 
