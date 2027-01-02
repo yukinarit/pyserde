@@ -1255,9 +1255,16 @@ def deserialize_enum(typ: type[enum.Enum], value: Any) -> enum.Enum:
 
 
 def coerce_object(
-    cls: str | None, field: str, typ: type[Any], obj: Any, *, coercer: Coercer | None = None
+    cls: str | None,
+    field: str,
+    typ: type[Any],
+    obj: Any,
+    target_name: str | None = None,
+    *,
+    coercer: Coercer | None = None,
 ) -> Any:
     if obj is None:
+        field = target_name or field
         error = SerdeError(
             f"failed to coerce the field {cls}.{field} value {obj} into {typename(typ)}: "
             "None is not allowed for non-optional fields"
@@ -1267,6 +1274,7 @@ def coerce_object(
     try:
         return coercer(cls, field, typ, obj) if coercer else typ(obj)
     except Exception as e:
+        field = target_name or field
         error = SerdeError(
             f"failed to coerce the field {cls}.{field} value {obj} into {typename(typ)}: {e}"
         )

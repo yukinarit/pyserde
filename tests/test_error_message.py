@@ -494,14 +494,36 @@ def test_coerce_message_nested() -> None:
         "failed to coerce the field CoerceInner.x value None into int: "
         "None is not allowed for non-optional fields, at CoerceOuter.i"
     )
-    # The message does not have the name of the field for an item, so the path has it.
-    for func in (
-        lambda: from_dict(CoerceList, {"xs": [1, "abc"]}),
-        lambda: from_tuple(CoerceList, ([1, "abc"],)),
-    ):
-        message = error_text(func)
-        assert message.startswith("failed to coerce the field ")
-        assert message.endswith(f"value abc into int: {reason}, at CoerceList.xs")
+    expected = f"failed to coerce the field CoerceList.xs value abc into int: {reason}"
+    assert error_text(lambda: from_dict(CoerceList, {"xs": [1, "abc"]})) == expected
+    assert error_text(lambda: from_tuple(CoerceList, ([1, "abc"],))) == expected
+
+
+def test_coerce_mapping_message() -> None:
+    @serde(type_check=coerce)
+    class Weights:
+        scores: dict[int, float]
+
+    reason = error_text(lambda: int("abc"))
+    assert error_text(lambda: from_dict(Weights, {"scores": {"abc": 1}})) == (
+        f"failed to coerce the field Weights.scores value abc into int: {reason}"
+    )
+    assert error_text(lambda: from_dict(Weights, {"scores": {"1": None}})) == (
+        "failed to coerce the field Weights.scores value None into float: "
+        "None is not allowed for non-optional fields"
+    )
+
+
+def test_coerce_mapping_key_in_union() -> None:
+    @serde(type_check=coerce)
+    class U:
+        d: Union[dict[int, str], int]
+
+    reason = error_text(lambda: int("abc"))
+    message = error_text(lambda: from_dict(U, {"d": {"abc": "x"}}))
+    assert message.splitlines()[0].endswith(", at U.d")
+    assert "fake_key" not in message
+    assert message.splitlines()[2].endswith(f"value abc into int: {reason}")
 
 
 def test_sequence_message_has_field_once() -> None:

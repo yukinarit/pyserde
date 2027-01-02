@@ -301,6 +301,21 @@ def test_custom_coercer_receives_composite_value_context() -> None:
     )
 
 
+def test_custom_coercer_distinguishes_mapping_keys_and_values() -> None:
+    calls: list[tuple[str, Any]] = []
+
+    def record_field(_owner: str | None, field: str, target: type[Any], value: Any) -> Any:
+        calls.append((field, value))
+        return target(value)
+
+    @serde.serde(type_check=serde.coerce(coercer=record_field))
+    class Counts:
+        mapping: dict[int, int]
+
+    assert serde.from_tuple(Counts, ({"3": "4"},)) == Counts({3: 4})
+    assert calls == [("k", "3"), ("v", "4")]
+
+
 def test_custom_coercer_applies_to_optional_values() -> None:
     @serde.serde(type_check=serde.coerce(coercer=_integer_only_coercer))
     class Config:
